@@ -808,3 +808,21 @@ dialog:has(.sheetArt) {
   max-width: 670px;
   margin: auto;
 }
+
+.albumGroup + .albumGroup {
+  border-top: 1px dashed var(--line);
+  padding-top: 20px;
+}
+.albumGroup .roster {
+  max-width: 578px;
+  margin: 0 auto;
+}
+@media (min-width: 1380px) {
+  .albumGroup .roster { max-width: 1120px; }
+}
+.guestHint {
+  font-size: 12px;
+  text-align: center;
+  color: var(--green);
+  margin: 0 0 12px;
+}

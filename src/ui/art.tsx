@@ -11,7 +11,7 @@ import {
   ZoomIn,
 } from "lucide-react"
 import { Modal, Header, call, type UI } from "./kit"
-import { cast, Face, findPortrait, Charm } from "./portraits"
+import { cast, residents, guests, Face, findPortrait, Charm } from "./portraits"
 import type { Room } from "../types"
 export const scenes = [
   { key: "picnic", name: "玫瑰茶会", people: [3, 5, 0, 1, 2, 4], charm: "cake" as const },
@@ -103,22 +103,31 @@ export function SceneOptions({ value, choose }: { value: string; choose: (key: s
 export function PortraitSelector({ value, choose }: { value: string; choose: (v: string) => void }) {
   const [open, show] = useState(false),
     [index, set] = useState(findPortrait(value)?.index ?? 0)
+  const currentGuest = guests.find((x) => x.index === findPortrait(value)?.index)
+  const choices = currentGuest ? [...residents, currentGuest] : residents
   return (
     <>
-      <button className="outline" onClick={() => show(true)}>
+      <button
+        className="outline"
+        onClick={() => {
+          set(findPortrait(value)?.index ?? 0)
+          show(true)
+        }}
+      >
         <Images />
         庭院头像
       </button>
       {open && (
         <Modal title="选择头像" close={() => show(false)} wide>
           <div className="roster selector">
-            {cast.map((c, i) => (
-              <button key={i} aria-pressed={i === index} onClick={() => set(i)}>
-                <Face at={i} size={52} />
+            {choices.map((c) => (
+              <button key={c.file} aria-pressed={c.index === index} onClick={() => set(c.index)}>
+                <Face at={c.index} size={52} />
                 {c.label}
               </button>
             ))}
           </div>
+          <p className="guestHint">更多头像可从「画册 → 特别来宾」创建。</p>
           <div className="expressions">
             {cast[index].poses.split(" ").map((label, i) => (
               <button
@@ -154,17 +163,26 @@ export function Album({ ui }: { ui: UI }) {
           </button>
         ))}
       </div>
-      <h3>
-        角色立绘 <small>13</small>
-      </h3>
-      <div className="roster">
-        {cast.map((c, i) => (
-          <button key={i} onClick={() => set(i)}>
-            <Face at={i} size={68} />
-            {c.label}
-          </button>
-        ))}
-      </div>
+      {(
+        [
+          ["常驻成员", residents],
+          ["特别来宾", guests],
+        ] as const
+      ).map(([name, people]) => (
+        <section key={name} className="albumGroup" aria-label={name}>
+          <h3>
+            {name} <small>{people.length}</small>
+          </h3>
+          <div className="roster">
+            {people.map((c) => (
+              <button key={c.file} onClick={() => set(c.index)}>
+                <Face at={c.index} size={68} />
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
       <details className="artCredits">
         <summary>美术署名与使用范围 · 非商业二创</summary>
         <p>
@@ -186,7 +204,7 @@ export function Album({ ui }: { ui: UI }) {
             src={"art/cards/" + cast[index].file + ".jpg"}
           />
           <div className="galleryFoot">
-            <button title="上一位" onClick={() => set((index + 12) % 13)}>
+            <button title="上一位" onClick={() => set((index + cast.length - 1) % cast.length)}>
               <ArrowLeft />
             </button>
             <button
@@ -198,7 +216,7 @@ export function Album({ ui }: { ui: UI }) {
             >
               用此头像创建角色
             </button>
-            <button title="下一位" onClick={() => set((index + 1) % 13)}>
+            <button title="下一位" onClick={() => set((index + 1) % cast.length)}>
               <ArrowRight />
             </button>
           </div>

@@ -14,6 +14,11 @@ export const cast = [
   { file: "SEED", label: "SEED", poses: "开心 眨眼 吃惊", x: [298, 742, 1234], y: 227, span: 316 },
   { file: "Zcode", label: "Zcode", poses: "开心 困惑 害羞", x: [282, 772, 1240], y: 228, span: 348 },
 ]
+// Saved portraits use the original cast index, including when shown in a smaller group.
+const guestFiles = new Set(["Zcode", "SEED", "Nolvelai"])
+const indexed = cast.map((person, index) => ({ ...person, index }))
+export const residents = indexed.filter((person) => !guestFiles.has(person.file))
+export const guests = indexed.filter((person) => guestFiles.has(person.file))
 export function findPortrait(code?: string) {
   if (!code || typeof code !== "string" || !/^\d{1,2}:[012]$/.test(code)) return null
   const [index, pose] = code.split(":").map(Number)

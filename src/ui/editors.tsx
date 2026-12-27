@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { PortraitSelector } from "./art"
-import { Face, cast } from "./portraits"
+import { Face, residents } from "./portraits"
 import {
   Camera,
   History,
@@ -686,17 +686,14 @@ export function Characters({ ui }: { ui: UI }) {
       {!ui.data.characters.length && (
         <div className="roleOffer">
           <h2>挑一张喜欢的面孔</h2>
-          <p>选择头像后，为新角色取名、绑定模型、写下人格。</p>
+          <p>从常驻成员中选择头像，或前往画册查看特别来宾。</p>
           <div className="roster">
-            {cast.map((x, i) => {
-              if (["Zcode", "SEED", "NovelAI"].includes(x.label)) return null
-              return (
-                <button key={x.file} onClick={() => ui.open("characters", { portrait: i + ":0" })}>
-                  <Face at={i} size={76} />
-                  {x.label}
-                </button>
-              )
-            })}
+            {residents.map((x) => (
+              <button key={x.file} onClick={() => ui.open("characters", { portrait: x.index + ":0" })}>
+                <Face at={x.index} size={76} />
+                {x.label}
+              </button>
+            ))}
           </div>
         </div>
       )}

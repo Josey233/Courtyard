@@ -123,6 +123,11 @@ async function main() {
     assert.equal(state.rooms.length + state.characters.length + state.providers.length, 0)
     console.log("11 empty first run passed")
     await button("画册")
+    assert.equal(await p.locator('[aria-label="常驻成员"] .roster button').count(), 10)
+    const guestRoster = p.locator('[aria-label="特别来宾"] .roster button')
+    assert.deepEqual(await guestRoster.allTextContents(), ["NovelAI", "SEED", "Zcode"])
+    await guestRoster.last().scrollIntoViewIfNeeded()
+    await snap("album-groups")
     assert.equal(await p.locator(".roster button").count(), 13)
     await p.locator(".roster button").first().click()
     await p.waitForSelector(".sheetArt")
@@ -145,7 +150,10 @@ async function main() {
     await p.waitForSelector('.sceneArt[src*="night"]')
     await pause(300)
     await p.locator(".artCredits summary").click()
-    await p.locator(".artCredits").getByText(/上善无形/).waitFor()
+    await p
+      .locator(".artCredits")
+      .getByText(/上善无形/)
+      .waitFor()
     await p.locator(".artCredits summary").click()
     await snap("album")
     await p.getByTitle("放大合照").click()
@@ -175,9 +183,18 @@ async function main() {
     await button("调用测试")
     await wait("模型调用成功")
     await snap("connections")
+    await button("画册")
+    await guestRoster.last().click()
+    await button("用此头像创建角色")
+    await button("庭院头像")
+    assert.equal(await p.locator("dialog .selector button[aria-pressed=true]").textContent(), "Zcode")
+    await p.locator("dialog .expressions button").last().click()
+    await p.keyboard.press("Escape")
+    await p.locator("dialog").waitFor({ state: "detached", timeout: 3000 })
     await button("角色")
     const offers = p.locator(".roleOffer .roster button")
-    assert.deepEqual(await offers.allTextContents(), [
+    const residentNames = await offers.allTextContents()
+    assert.deepEqual(residentNames, [
       "Gemini",
       "ChatGPT",
       "Grok",
@@ -193,6 +210,7 @@ async function main() {
     for (let i = 0; i < 2; i++) {
       await button("创建角色")
       await button("庭院头像")
+      assert.deepEqual(await p.locator("dialog .selector button").allTextContents(), residentNames)
       await p
         .locator("dialog .selector button")
         .nth(i === 0 ? 0 : 5)
