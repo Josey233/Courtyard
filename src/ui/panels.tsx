@@ -1,0 +1,499 @@
+import { useEffect, useState } from "react"
+import {
+  Plus,
+  Pin,
+  Search,
+  Archive,
+  FileDown,
+  Trash2,
+  TextQuote,
+  FolderOpen,
+  HardDrive,
+  ShieldCheck,
+  Power,
+  RotateCcw,
+  RefreshCw,
+  Database,
+  Check,
+  ChevronRight,
+  Settings2,
+  BookOpen,
+  ArrowRight,
+  Sun,
+  Moon,
+} from "lucide-react"
+import {
+  call,
+  Modal,
+  Fold,
+  form,
+  options,
+  opts,
+  toast,
+  Header,
+  Blank,
+  date,
+  type UI,
+  type Item,
+  Frame,
+} from "./kit"
+import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
+import { Banner, SceneOptions } from "./art"
+function Basics({ v, set }: { v: Settings; set: (s: Settings) => void }) {
+  const { f, patch } = form(v, set)
+  return (
+    <>
+      <label className="full">
+        外观
+        <div className="chips">
+          {["浅色", "深色"].map((x, i) => (
+            <button key={x} className={v.theme === x ? "chosen" : ""} onClick={() => patch("theme", x)}>
+              {i ? <Moon /> : <Sun />}
+              {x}
+            </button>
+          ))}
+        </div>
+      </label>
+      <div className="full">
+        <b>庭院风景</b>
+        <SceneOptions value={v.scene} choose={(key) => patch("scene", key)} />
+      </div>
+      {f("wallpaper", "默认显示聊天背景", "bool")}
+      {f("auto", "启动后自动进入聊天", "bool")}
+      {f("backup", "每日自动备份", "bool")}
+      {f("minTray", "最小化到托盘", "bool")}
+      {f("tray", "关闭时保留后台服务", "bool")}
+    </>
+  )
+}
+export function Launcher({ data }: { data: Snapshot }) {
+  const [v, set] = useState<Settings | null>(null),
+    [busy, loading] = useState(false)
+  async function start(op: string) {
+    loading(true)
+    try {
+      await call(op)
+    } finally {
+      loading(false)
+    }
+  }
+  return (
+    <div className="launch">
+      <Frame launcher />
+      <Banner scene={data.settings.scene} />
+      <section className="launchPanel">
+        <div className="launchRow">
+          <div className="brand">
+            <img src="logo.png" alt="" width={63} />
+            <div>
+              <h1>
+                庭院 <span>✦</span>
+              </h1>
+              <small>COURTYARD</small>
+            </div>
+          </div>
+          <div className="launchCopy">
+            <h2>{data.ready ? "庭院已就绪" : "欢迎回到庭院"}</h2>
+            <div className="status">
+              <span className={"dot " + (data.ready ? "on" : "")} />
+              本地服务{busy ? "正在切换" : data.ready ? "运行中" : "未启动"}
+              <i />
+              {data.ready && (
+                <>
+                  <button title="重启服务" onClick={() => start("restart")}>
+                    <RotateCcw />
+                    重启
+                  </button>
+                  <button title="停止服务" onClick={() => start("stop")}>
+                    <Power />
+                    停止
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <button
+            className="primary launchBtn"
+            disabled={busy}
+            onClick={() => start(data.ready ? "enter" : "start")}
+          >
+            {data.ready ? "进入聊天" : "启动服务并进入聊天"}
+            <ArrowRight />
+          </button>
+        </div>
+        {data.error && <p className="warn">{data.error}</p>}
+        <div className="utilities">
+          <button onClick={() => set(data.settings)}>
+            <Settings2 />
+            基础设置
+          </button>
+          <button onClick={() => call("folder")}>
+            <FolderOpen />
+            数据目录
+          </button>
+          <button onClick={() => call("folder", "log")}>
+            <BookOpen />
+            日志
+          </button>
+          <i />
+          <small>v{data.version}</small>
+          <button className="exit" onClick={() => call("quit")}>
+            <Power /> 完全退出
+          </button>
+        </div>
+      </section>
+      {v && (
+        <Modal
+          title="基础设置"
+          close={() => set(null)}
+          save={async () => {
+            await call("prefs", v)
+            set(null)
+          }}
+        >
+          <div className="grid">
+            <Basics v={v} set={set} />
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+export function SettingsPage({ ui }: { ui: UI }) {
+  const [v, set] = useState(ui.data.settings)
+  const { f } = form(v, set)
+  const models: Item[] = [["", "不启用 · 本地处理"], ...options(ui.data.profiles)]
+  return (
+    <div className="page narrow">
+      <Header title="设置" desc="设置保存在本机。费用按你填写的统一币种估算。">
+        <button className="outline" onClick={() => call("launcher")}>
+          启动器
+        </button>
+        <button
+          className="primary"
+          onClick={async () => {
+            await call("settings", v)
+            toast("设置已保存")
+          }}
+        >
+          <Check />
+          保存设置
+        </button>
+      </Header>
+      <div className="grid">
+        <Basics v={v} set={set} />
+        <Fold name="群聊调度与回合限制" show>
+          {f("mode", "调度模式", opts("经济", "自然", "高自主"))}
+          {f("judge", "可选调度模型", models)}
+          {f("replies", "每回合发言上限", "number")}
+          {f("each", "每人发言上限", "number")}
+          {f("requests", "每回合请求上限（含重试）", "number")}
+          {f("seconds", "回合限时 / 秒", "number")}
+          {f("consecutive", "允许连续发言", "bool")}
+        </Fold>
+        <Fold name="费用与请求预算">
+          <p className="full">0 表示不限。费用上限需先配置价格。单角色预算在角色编辑页设置。</p>
+          {f("dayCost", "每日费用", "number")}
+          {f("monthCost", "每月费用", "number")}
+          {f("roundCost", "每回合费用", "number")}
+          {f("dayRequests", "每日请求次数", "number")}
+        </Fold>
+        <Fold name="长期记忆与辅助模型">
+          <p className="full">
+            辅助模型可选。启用后会把相应的聊天资料发送到所选连接，并计入请求和费用。向量支持 OpenAI 兼容和
+            Gemini 原生协议。
+          </p>
+          {f("autoMemory", "自动提取记忆", "bool")}
+          {f("onEnd", "在回合结束时提取", "bool")}
+          {f("every", "累计消息数触发", "number")}
+          {f("minutes", "间隔分钟（回合后检查）", "number")}
+          {f("extract", "记忆提取模型", models)}
+          {f("digest", "历史摘要模型", models)}
+          {f("embed", "Embedding 模型", models)}
+          {f("recall", "检索条数", "number")}
+        </Fold>
+        <Fold name="上下文与调试">
+          {f("contextMode", "上下文模式", opts("日常", "经济", "长上下文"))}
+          {f("input", "输入预算 / tokens", "number")}
+          {f("recent", "近期原文", "number")}
+          {f("summary", "历史摘要", "number")}
+          {f("memory", "记忆预算", "number")}
+          {f("debug", "保留最近一次上下文预览", "bool")}
+        </Fold>
+      </div>
+      <h3 className="sub">资料与备份</h3>
+      <p className="path">{ui.data.path}</p>
+      <div className="tools">
+        <button className="outline" onClick={() => call("folder")}>
+          <FolderOpen />
+          资料目录
+        </button>
+        <button
+          className="outline"
+          onClick={async () => {
+            await call("backup")
+            toast("已备份并通过完整性检查")
+          }}
+        >
+          <Archive />
+          立即备份
+        </button>
+        <button className="outline" onClick={() => call("folder", "backup")}>
+          备份目录
+        </button>
+        <button className="outline" onClick={() => call("restore")}>
+          <RotateCcw />
+          恢复备份
+        </button>
+        <button className="outline" onClick={() => call("migrate")}>
+          <HardDrive />
+          迁移资料
+        </button>
+        <button className="outline" onClick={async () => toast("数据库完整性 · " + (await call("check")))}>
+          <ShieldCheck />
+          检查完整性
+        </button>
+        <button className="outline" onClick={() => call("export", { kind: "all" })}>
+          <FileDown />
+          导出全部聊天与记忆
+        </button>
+      </div>
+      <p>迁移会保留旧资料。JSON 导出含私聊原文，请妥善保存。</p>
+      <div className="tools">
+        <button className="outline" onClick={() => call("cancel")}>
+          停止所有生成
+        </button>
+        <button className="outline" onClick={() => call("quit")}>
+          <Power /> 完全退出
+        </button>
+      </div>
+    </div>
+  )
+}
+export function Memories({ ui }: { ui: UI }) {
+  const [items, set] = useState<Memory[]>([]),
+    [q, search] = useState(""),
+    [source, view] = useState<Message>(),
+    [room, select] = useState(ui.room)
+  useEffect(() => {
+    call("memories").then(set)
+  }, [ui.rev])
+  const filtered = items.filter((x) => (x.text + x.kind + x.truth).includes(q))
+  const label = (m: Memory) =>
+    m.scope === "global"
+      ? "全局共享"
+      : m.scope === "private"
+        ? "仅私聊 · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "已移除角色")
+        : ui.data.rooms.find((x) => x.id === m.room)?.name
+  return (
+    <div className="page">
+      <Header title="记忆" desc="固定重要细节，核对来源，管理谁能看到它。">
+        <button className="primary" onClick={() => ui.open("memories")}>
+          <Plus />
+          添加记忆
+        </button>
+      </Header>
+      <div className="tools">
+        <label className="find">
+          <Search />
+          <input placeholder="搜索内容、类别或性质" value={q} onChange={(e) => search(e.target.value)} />
+        </label>
+        <i />
+        <button className="outline" onClick={() => call("export", { kind: "memories" })}>
+          <FileDown />
+          导出
+        </button>
+        <button
+          className="outline"
+          onClick={async () => {
+            await call("index")
+            toast("本地索引已重建")
+          }}
+        >
+          <Database />
+          重建索引
+        </button>
+      </div>
+      <div className="tools">
+        <select style={{ width: 210 }} value={room} onChange={(e) => select(e.target.value)}>
+          <option value="">选择聊天</option>
+          {ui.data.rooms.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+        <button
+          disabled={!room}
+          onClick={async () => {
+            if (confirm("从此聊天的全部原文重新提取？已配置的辅助模型可能产生费用。")) {
+              await call("extract", room)
+              toast("提取完成")
+            }
+          }}
+        >
+          <RefreshCw />
+          重新提取
+        </button>
+        <i />
+        <small>{filtered.length} 条记忆</small>
+      </div>
+      {!filtered.length && <Blank>还没有匹配的记忆。</Blank>}
+      {filtered.map((m) => (
+        <div key={m.id} className={"line mem " + (!m.valid ? "disabled" : "")}>
+          <button
+            className={m.pinned ? "text" : ""}
+            title="切换固定"
+            onClick={() => call("save", { kind: "memories", value: { ...m, pinned: !m.pinned } })}
+          >
+            <Pin />
+          </button>
+          <div className="grow clickable" onClick={() => ui.open("memories", m)}>
+            <p>
+              {label(m)}　·　{m.kind}　·　{m.truth}　·　{date(m.updated)}
+            </p>
+            <div>{m.text}</div>
+          </div>
+          {m.source && (
+            <button
+              title="原始来源"
+              onClick={async () => {
+                const msg = await call("source", m.source)
+                if (msg) view(msg)
+                else toast("来源已删除")
+              }}
+            >
+              <TextQuote />
+            </button>
+          )}
+          <button onClick={() => call("save", { kind: "memories", value: { ...m, valid: !m.valid } })}>
+            {m.valid ? "禁用" : "启用"}
+          </button>
+          <button
+            title="删除"
+            onClick={() => confirm("删除这条记忆？") && call("remove", { kind: "memories", key: m.id })}
+          >
+            <Trash2 />
+          </button>
+        </div>
+      ))}
+      {source && (
+        <Modal title={source.name + " · " + date(source.time)} close={() => view(undefined)}>
+          <pre>{source.text}</pre>
+        </Modal>
+      )}
+    </div>
+  )
+}
+const dimensions = {
+  connection: "连接",
+  vendor: "服务商",
+  model: "模型",
+  actor: "角色",
+  roomName: "聊天室",
+  date: "日期",
+  round: "回合",
+  task: "任务",
+  id: "单次请求",
+}
+type Dim = keyof typeof dimensions
+export function UsagePage({ ui }: { ui: UI }) {
+  const [rows, set] = useState<Usage[]>([]),
+    [dim, change] = useState<Dim>("task")
+  useEffect(() => {
+    call("usage").then(set)
+  }, [ui.rev])
+  const groups = new Map<string, Usage[]>()
+  for (const u of rows) {
+    const identity =
+      dim === "connection"
+        ? u.provider
+        : dim === "roomName"
+          ? u.room
+          : dim === "actor"
+            ? u.character
+            : dim === "model"
+              ? u.provider
+              : ""
+    const k =
+      ((dim === "date" ? new Date(u.time).toLocaleDateString() : u[dim]) || "其他") +
+      (identity ? " · " + identity.slice(0, 6) : "")
+    if (!groups.has(k)) groups.set(k, [])
+    groups.get(k)!.push(u)
+  }
+  const sum = (a: Usage[], k: "input" | "output" | "cached" | "reasoning" | "latency" | "first" | "cost") =>
+    a.reduce((n, u) => n + u[k], 0)
+  const cost = (a: Usage[]) => sum(a, "cost").toFixed(6) + (a.some((u) => u.unknown) ? " *" : "")
+  return (
+    <div className="page">
+      <Header title="用量" desc="包括测试、重试与辅助请求。单价来自本地设置。">
+        <button className="outline" onClick={() => ui.go("设置")}>
+          预算设置
+          <ChevronRight />
+        </button>
+      </Header>
+      <div className="totals">
+        {[
+          ["累计请求", rows.length],
+          ["输入 tokens", sum(rows, "input")],
+          ["输出 tokens", sum(rows, "output")],
+          ["估算费用", cost(rows)],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <small>{label}</small>
+            <h2>{value.toLocaleString()}</h2>
+          </div>
+        ))}
+      </div>
+      <div className="chips">
+        {(Object.keys(dimensions) as Dim[]).map((k) => (
+          <button className={dim === k ? "chosen" : ""} key={k} onClick={() => change(k)}>
+            {dimensions[k]}
+          </button>
+        ))}
+      </div>
+      <div className="scrollTable">
+        <table>
+          <thead>
+            <tr>
+              {[
+                dimensions[dim],
+                "次数",
+                "输入",
+                "输出",
+                "缓存",
+                "推理",
+                "首字 ms",
+                "总耗时均值 ms",
+                "成功率",
+                "预估费",
+              ].map((h) => (
+                <th key={h}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {[...groups].map(([k, a]) => (
+              <tr key={k}>
+                <td title={k}>
+                  {dim === "id" ? date(a[0].time) + " · " + a[0].task + " · " + a[0].status : k}
+                  {a.some((x) => x.estimated) ? " ≈" : ""}
+                </td>
+                <td>{a.length}</td>
+                {(["input", "output", "cached", "reasoning"] as const).map((v) => (
+                  <td key={v}>{sum(a, v)}</td>
+                ))}
+                <td>{Math.round(sum(a, "first") / a.length)}</td>
+                <td>{Math.round(sum(a, "latency") / a.length)}</td>
+                <td>{Math.round((100 * a.filter((x) => x.status === "成功").length) / a.length)}%</td>
+                <td>{cost(a)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!rows.length && <Blank>第一次请求后将在这里显示统计。</Blank>}
+      <p>≈ 包含本地估算的 tokens。* 部分模型未定价，费用合计不含这些请求。此处不显示厂商余额。</p>
+    </div>
+  )
+}

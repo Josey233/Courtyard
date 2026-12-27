@@ -1,0 +1,158 @@
+nav {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.qc {
+  max-width: 1240px;
+}
+.qc .pageHead {
+  margin-bottom: 20px;
+}
+.qcBox,
+.qcReport,
+.qcEmpty {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 22px 24px;
+  box-shadow: var(--shade);
+}
+.qcPick,
+.qcTitle,
+.qcPlan,
+.qc h3,
+.qcStats small {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.qcPick {
+  align-items: flex-end;
+  gap: 14px;
+}
+.qcPick label {
+  min-width: 0;
+}
+.qcPick label:first-of-type {
+  flex: 1;
+}
+.qcPick select {
+  width: 100%;
+}
+.qcPick button,
+.qcPick .avatar {
+  flex: none;
+}
+.qcNote {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+  margin-top: 14px;
+}
+.qcPlan {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.qcPlan span,
+.qcPending {
+  background: var(--soft);
+  color: var(--green);
+  padding: 5px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.qcTitle {
+  justify-content: space-between;
+  margin: 22px 0 12px;
+  flex-wrap: wrap;
+}
+.qcTitle select {
+  width: auto;
+}
+.qcTitle strong {
+  overflow-wrap: anywhere;
+}
+.qcReport .qcTitle {
+  margin: 0 0 16px;
+}
+.qcStats,
+.qcGrid {
+  display: grid;
+  font-variant-numeric: tabular-nums;
+}
+.qcStats {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+}
+.qcStats div {
+  background: var(--soft);
+  border-radius: 14px;
+  padding: 14px;
+}
+.qcStats div:first-child {
+  background: var(--accent);
+}
+.qcStats small {
+  display: inline-flex;
+  gap: 6px;
+  font-weight: 400;
+}
+.qcStats strong {
+  display: block;
+  font-size: 20px;
+  margin-top: 6px;
+}
+.qcStats svg,
+.qcTitle svg {
+  height: 16px;
+  width: 16px;
+  color: var(--green);
+}
+.qcGrid {
+  grid-template-columns: 1.25fr 0.8fr 1fr 1fr 1.1fr;
+  padding: 11px 4px;
+  border-bottom: 1px dashed var(--line);
+  font-size: 13px;
+}
+.qcReport > .qcGrid {
+  color: var(--muted);
+  font-size: 12px;
+}
+.qcGrid span:last-child {
+  text-align: right;
+}
+.qcPass {
+  color: var(--green);
+  font-weight: 600;
+}
+.qcWarn {
+  color: #b25b37;
+}
+[data-theme="深色"] .qcWarn {
+  color: #ffb782;
+}
+.qcEmpty {
+  text-align: center;
+  padding: 45px 12px;
+}
+.qcEmpty h3 {
+  justify-content: center;
+  margin: 10px 0;
+}
+.qcEmpty svg {
+  color: var(--green);
+  width: 32px;
+  height: 32px;
+}
+@media (max-width: 960px) {
+  .qcPick .avatar {
+    display: none;
+  }
+  .qcStats strong {
+    font-size: 17px;
+  }
+  .qcPick {
+    gap: 8px;
+  }
+}

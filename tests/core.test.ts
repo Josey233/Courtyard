@@ -1,0 +1,537 @@
+import { test, type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { mkdtempSync, mkdirSync } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
+import { mock } from "./mock"
+import { Store, id, verify, tokens } from "../src/core/db"
+import { Gateway } from "../src/core/gateway"
+import { Scheduler } from "../src/core/scheduler"
+import { QualityCenter } from "../src/core/quality"
+import { Service } from "../src/core/service"
+import { controlStory, replay, advance, newStory, opensStory, closesStory } from "../src/core/story"
+import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici"
+import {
+  providerDefaults,
+  profileDefaults,
+  charDefaults,
+  type Protocol,
+  memoryDefaults,
+} from "../src/types"
+async function setup(t: TestContext) {
+  mkdirSync(".work/tests", { recursive: true })
+  const dir = mkdtempSync(".work/tests/case-")
+  const db = new Store(dir)
+  const api = new Gateway(db, { seal: async (x) => x, open: async (x) => x, confirm: async () => true })
+  const sch = new Scheduler(db, api)
+  const servers = await Promise.all(["甲", "乙", "丙"].map(mock))
+  t.after(() => {
+    sch.stop()
+    db.close()
+    servers.forEach((x) => x.close())
+  })
+  const chars = servers.map((server, i) => {
+    const protocol: Protocol = (["chat", "gemini", "claude"] as const)[i]
+    const p = db.put("providers", {
+      ...providerDefaults,
+      name: protocol,
+      id: "p" + i,
+      url: server.url,
+      protocol,
+    })
+    db.set("secret:" + p.id, JSON.stringify({ key: "fake-" + i, headers: "{}", proxy: "" }))
+    const m = db.put("profiles", {
+      ...profileDefaults,
+      id: "m" + i,
+      name: "m" + i,
+      model: "model-" + i,
+      provider: p.id,
+      temperature: "0." + i,
+    })
+    return db.put("characters", {
+      ...charDefaults,
+      id: "c" + i,
+      profile: m.id,
+      name: ["甲", "乙", "丙"][i],
+      persona: "PERSONA-" + i,
+    })
+  })
+  const room = db.put("rooms", {
+    id: id(),
+    name: "测试群",
+    kind: "group",
+    members: chars.map((x) => x.id),
+    muted: [],
+    updated: 0,
+  })
+  return {
+    db,
+    sch,
+    api,
+    room,
+    chars,
+    servers,
+    run: (text: string, only?: string[]) => sch.run(room.id, { text, only }),
+  }
+}
+test("场景事实、否定、推测、合流、复活和别名", async (t) => {
+  const { chars } = await setup(t)
+  const roster = chars.map((c, i) => ({
+    ...c,
+    name: ["北辰", "南星", "白桦树"][i],
+    aliases: i === 2 ? "白桦,小白" : "",
+  }))
+  const story = newStory()
+  const say = (s: string, a = "") => advance(story, roster, s, a)
+  const state = () => roster.map((c) => story.cast[c.id] || "在场")
+  assert.ok(opensStory("我们现在来玩一个解谜游戏吧"))
+  assert.ok(!closesStory("她轻声说，游戏结束了"))
+  say("北辰没有死，南星是不是失踪了？「白桦树死亡」。如果小白消失了怎么办？")
+  assert.deepEqual(state(), ["在场", "在场", "在场"])
+  say("分头行动，我和北辰一组，南星和白桦树一组。")
+  assert.deepEqual(state(), ["在场", "分头行动", "分头行动"])
+  say("小白在观测站突然失踪了。大家重新集合。")
+  assert.deepEqual(state(), ["在场", "在场", "失踪"])
+  say("找到白桦树的背包。")
+  assert.equal(state()[2], "失踪")
+  say("我们找到了白桦树。南星被怪物杀死。")
+  assert.deepEqual(state(), ["在场", "死亡", "在场"])
+  say("南星归队了。南星复活了。", "c0")
+  assert.equal(state()[1], "死亡")
+  say("南星复活了。")
+  assert.equal(state()[1], "在场")
+  say("分头行动，北辰和我一组，其他人去鬼屋")
+  assert.deepEqual(state(), ["在场", "分头行动", "分头行动"])
+  say("两队汇合。北辰被鬼拖进了地下室。")
+  assert.deepEqual(state(), ["失踪", "在场", "在场"])
+  say("我和南星去找北辰")
+  assert.equal(state()[0], "失踪")
+})
+test("模拟中同轮拦截离场者，隔离见闻和记忆，退出后恢复", async (t) => {
+  const { db, room, servers, run, sch } = await setup(t)
+  const now = () => db.get("rooms", room.id)!
+  db.configure({ extract: "m2", embed: "m2", digest: "m2", onEnd: true, autoMemory: true })
+  await run("开始情景模拟")
+  assert.ok(now().story)
+  servers[0].state.answer = "乙消失了。"
+  const r = await run("甲你先走，乙你走最后")
+  assert.deepEqual(r.spoken, ["c0"])
+  assert.equal(now().story!.cast.c1, "失踪")
+  assert.equal((await run("@乙 在吗")).requests, 0)
+  assert.equal((await sch.run(room.id, { only: ["c1"], limit: 1 })).requests, 0)
+  servers[0].state.answer = "藏好"
+  await run("甲你记住我的代号是秘密档案007")
+  assert.equal(db.all("memories").length, 0)
+  assert.equal(servers[2].logs.length, 0)
+  assert.deepEqual((await run("乙归队了，乙你看看")).spoken, ["c1"])
+  assert.doesNotMatch(JSON.stringify(servers[1].logs), /秘密档案007/)
+  assert.match(JSON.stringify(servers[1].logs), /情景模拟/)
+  await run("乙死亡，丙失踪，甲独自离队")
+  assert.equal((await run("打开大门")).requests, 0)
+  assert.equal((await run("游戏结束")).requests, 0)
+  assert.equal(now().story, undefined)
+  assert.deepEqual((await run("乙你说说")).spoken, ["c1"])
+  assert.doesNotMatch(JSON.stringify(servers[1].logs.at(-1)), /秘密档案007|情景模拟|乙死亡/)
+  assert.ok(!db.all("memories").some((m) => m.text.includes("秘密档案007")))
+})
+test("模拟控制 · 手动修正、编辑回滚、分支和原始禁言", async (t) => {
+  const { db, room, run, api } = await setup(t)
+  const svc = new Service(db, api.vault, () => {})
+  const now = () => db.get("rooms", room.id)!
+  db.put("rooms", { ...room, muted: ["c2"] })
+  svc.story(room.id, "start")
+  await run("乙失踪，甲你先去")
+  const first = db.history(room.id)[0]
+  assert.equal(now().story?.cast.c1, "失踪")
+  svc.edit(first.id, "甲你先去")
+  assert.equal(now().story?.cast.c1, undefined)
+  svc.story(room.id, "adjust", "c1", "死亡")
+  await run("甲你继续")
+  assert.equal(db.get("rooms", svc.branch(db.history(room.id).at(-1)!.id))!.story?.cast.c1, "死亡")
+  svc.story(room.id, "end")
+  assert.deepEqual(now().muted, ["c2"])
+  assert.equal(now().story, undefined)
+})
+test("01 独立 HTTP 服务 · 三协议/三地址/三密钥/参数", async (t) => {
+  const { run, servers, db } = await setup(t)
+  const r = await run("@甲 你好", ["c0", "c1", "c2"])
+  assert.equal(r.spoken.length, 3, JSON.stringify(r))
+  servers.forEach(({ logs }, i) => {
+    assert.equal(logs.length, 1)
+    const { headers, body, url } = logs[0]
+    assert.equal(
+      headers[["authorization", "x-goog-api-key", "x-api-key"][i]],
+      (i === 0 ? "Bearer " : "") + "fake-" + i,
+    )
+    assert.equal(JSON.stringify(headers).match(/fake-/g)?.length, 1)
+    assert.equal(
+      url,
+      ["/v1/chat/completions", "/v1/models/model-1:streamGenerateContent?alt=sse", "/v1/messages"][i],
+    )
+    if (i !== 1) assert.equal(body.model, "model-" + i)
+    assert.equal((body.generationConfig || body).temperature, i / 10)
+    assert.ok(JSON.stringify(body).includes("PERSONA-" + i))
+    assert.equal(JSON.stringify(body).match(/PERSONA-/g)?.length, 1)
+  })
+  assert.ok(db.usages().every((u) => u.input === 10 && u.output === 5 && !u.estimated))
+})
+test("02 同连接不同模型与人格；Responses 和 Compatible 非流式", async (t) => {
+  const { db, servers, run } = await setup(t)
+  db.put("profiles", { ...db.get("profiles", "m1")!, provider: "p0" })
+  for (const protocol of ["compatible", "responses"] as const) {
+    db.put("providers", { ...db.get("providers", "p0")!, protocol })
+    for (let i = 0; i < 2; i++) db.put("profiles", { ...db.get("profiles", "m" + i)!, stream: false })
+    assert.equal((await run("@甲 发言", ["c0", "c1"])).spoken.length, 2)
+    servers[0].logs.splice(0).forEach(({ body, url }, i) => {
+      assert.equal(url, protocol === "responses" ? "/v1/responses" : "/v1/chat/completions")
+      assert.equal(body.model, "model-" + i)
+      assert.ok(JSON.stringify(body).includes("PERSONA-" + i))
+    })
+  }
+})
+test("03 自然接话 · 第二个服务器收到首条已发布回复", async (t) => {
+  const { db, servers, run, room } = await setup(t)
+  db.put("rooms", { ...room, members: ["c0", "c1"] })
+  servers[0].state.answer = "刚到的答案 9527，@乙 你怎么看？"
+  const r = await run("@甲 你怎么看")
+  assert.deepEqual(r.spoken, ["c0", "c1"])
+  assert.match(JSON.stringify(servers[1].logs[0].body.contents), /群聊成员 甲.*9527/)
+})
+test("自然点名 · 依次发言，空回复、沉默或禁言都不拉失踪成员补位", async (t) => {
+  const { db, chars, servers, room, run } = await setup(t)
+  for (const [i, name] of ["小岚", "白桦树", "南星"].entries())
+    db.put("characters", {
+      ...chars[i],
+      name,
+      aliases: i === 0 ? "岚岚,岚岚同学" : "",
+      active: i === 1 ? 100 : 0,
+      interrupt: 100,
+    })
+  db.configure({ mode: "高自主", each: 3 })
+  const order = "南星你跟着  我拿着灯，小岚你走最后。"
+  servers[2].state.answer = "光落在小岚身后。@白桦树"
+  servers[0].state.answer = ""
+  const a = await run(order)
+  assert.deepEqual(a.spoken, ["c2"])
+  assert.equal(a.requests, 2)
+  assert.match(a.errors.join(), /小岚/)
+  assert.doesNotMatch(servers[0].logs[0].body.messages[0].content, /SILENT/)
+  servers[0].state.answer = "我在。"
+  assert.deepEqual((await run(order)).spoken, ["c2", "c0"])
+  assert.deepEqual((await run("南星和小岚，你们先走")).spoken, ["c2", "c0"])
+  assert.deepEqual((await run("小岚，你听到「白桦树你来」了吗？")).spoken, ["c0"])
+  assert.deepEqual((await run("岚岚，你看看白桦树的绳子")).spoken, ["c0"])
+  servers[0].state.answer = "[[SILENT]]"
+  assert.deepEqual((await run("小岚你跟着")).spoken, [])
+  db.put("rooms", { ...room, muted: ["c0"] })
+  assert.equal((await run("小岚你来")).requests, 0)
+  assert.equal(servers[1].logs.length, 0)
+})
+test("硅基千问仅推理未给正文时补答一次，不修改原模型、不让其他人顶替", async (t) => {
+  const { db, run, servers } = await setup(t)
+  const prev = getGlobalDispatcher(),
+    agent = new MockAgent()
+  agent.disableNetConnect()
+  setGlobalDispatcher(agent)
+  t.after(async () => {
+    setGlobalDispatcher(prev)
+    await agent.close()
+  })
+  db.put("providers", { ...db.get("providers", "p0")!, url: "https://api.siliconflow.cn/v1" })
+  db.put("profiles", {
+    ...db.get("profiles", "m0")!,
+    model: "Qwen/Qwen3.8-27B",
+    reason: "low",
+    caps: ["reason", "max"],
+  })
+  const hit = () =>
+    agent.get("https://api.siliconflow.cn").intercept({ path: "/v1/chat/completions", method: "POST" })
+  const empty = {
+    choices: [{ delta: {}, finish_reason: "stop" }],
+    usage: { completion_tokens: 503, completion_tokens_details: { reasoning_tokens: 503 } },
+  }
+  const blank = () =>
+    hit().reply(200, "data: " + JSON.stringify(empty) + "\n\ndata: [DONE]\n\n", {
+      headers: { "content-type": "text/event-stream" },
+    })
+  blank()
+  let retry: any
+  hit().reply(200, (opts) => {
+    retry = JSON.parse(String(opts.body))
+    return { choices: [{ message: { content: "跟上了" } }] }
+  })
+  const r = await run("甲你走最后")
+  assert.equal(r.requests, 2)
+  assert.equal(retry.enable_thinking, false)
+  assert.equal(retry.reasoning_effort, undefined)
+  assert.deepEqual(r.spoken, ["c0"])
+  assert.equal(db.get("profiles", "m0")?.reason, "low")
+  blank()
+  blank()
+  const second = await run("甲你走最后")
+  assert.equal(second.requests, 2)
+  assert.match(second.errors.join(), /补答失败/)
+  assert.equal(servers[1].logs.length + servers[2].logs.length, 0)
+  db.configure({ requests: 1 })
+  blank()
+  assert.equal((await run("甲你走最后")).requests, 1)
+  agent.assertNoPendingInterceptors()
+})
+test("04 分片沉默标记不进入数据库，单独点名", async (t) => {
+  const { run, servers, db, room } = await setup(t)
+  servers[1].state.answer = "[[SILENT]]"
+  assert.deepEqual((await run("@甲 事情", ["c0", "c1"])).spoken, ["c0"])
+  assert.equal(db.history(room.id).length, 2)
+  assert.deepEqual((await run("只让@丙 单独回答")).spoken, ["c2"])
+})
+test("05 互相提问达到人数和硬上限后停止", async (t) => {
+  const { servers, room, db, run } = await setup(t)
+  db.put("rooms", { ...room, members: ["c0", "c1"] })
+  servers[0].state.answer = "@乙 继续？"
+  servers[1].state.answer = "@甲 继续？"
+  const r = await run("@甲 开始")
+  assert.equal(r.spoken.length, 2)
+  await delay(60)
+  assert.equal(db.usages().length, 2)
+  db.configure({ each: 10 })
+  assert.equal((await run("@甲 开始")).spoken.length, 3)
+})
+test("06 打断保留部分内容，迟到数据不写入", async (t) => {
+  const { servers, run, room, db } = await setup(t)
+  servers[0].state.delay = 100
+  servers[0].state.answer = "已见迟到"
+  const old = run("@甲 说", ["c0"])
+  for (let i = 0; i < 80 && !db.history(room.id).some((x) => x.state === "writing"); i++) await delay(10)
+  await run("新的", ["c1"])
+  assert.equal((await old).state, "已中断")
+  await delay(220)
+  assert.equal(db.history(room.id)[1].state, "partial")
+  assert.ok(!JSON.stringify(db.history(room.id)).includes("迟到"))
+  assert.equal(db.history(room.id).at(-1)?.author, "c1")
+})
+test("质量检测 · 独立合成对话、费用、失败停止、取消和记录", async (t) => {
+  const { api, db, servers } = await setup(t)
+  const q = new QualityCenter(api, new Map(), () => {})
+  const server = servers[0]
+  server.state.answer = "馆长，已登记。"
+  const a = await q.run("m0")
+  assert.equal(a.limit, 96)
+  assert.equal(a.samples[0].reasoning, 0)
+  assert.equal(a.samples.length, 2)
+  assert.ok(a.samples[0].pass && !a.samples[1].pass && !a.samples[1].error)
+  assert.equal(db.usages().filter((u) => u.task === "质量检测").length, 2)
+  assert.equal(server.logs[1].body.messages.length, 4)
+  assert.equal(server.logs[1].body.max_tokens, 96)
+  assert.doesNotMatch(JSON.stringify(server.logs.map((l) => l.body)), /PERSONA/)
+  assert.doesNotMatch(JSON.stringify(q.state()), /fake-|已登记/)
+  const extended = await q.run("m0", true)
+  assert.equal(extended.samples.length, 4)
+  assert.ok(server.logs.at(-1)!.body.messages.length === 8)
+  db.put("providers", { ...db.get("providers", "p1")!, retries: 3 })
+  servers[1].state.busyOnce = true
+  const b = await q.run("m1")
+  assert.equal(b.samples.length, 1)
+  assert.match(b.samples[0].error!, /429/)
+  assert.equal(servers[1].logs.length, 1)
+  server.state.firstDelay = 400
+  const running = q.run("m0")
+  await assert.rejects(q.run("m0"), /正在检测/)
+  await delay(80)
+  q.stop()
+  assert.ok((await running).cancelled)
+  assert.equal(q.state().history.length, 4)
+  assert.equal(q.state().live, undefined)
+  assert.equal(db.db.prepare("select count(*) n from messages").get()!.n, 0)
+})
+test("07 私聊记忆与群聊隔离 · 08 切换模型保留身份关系", async (t) => {
+  const { db, chars, run, sch, room, servers } = await setup(t)
+  const priv = db.put("rooms", { ...room, id: id(), kind: "private", members: ["c0"] })
+  await sch.run(priv.id, { text: "记住我的代号是月台47" })
+  assert.equal(db.all("memories")[0].scope, "private")
+  await run("@甲 提到代号", ["c0", "c1"])
+  assert.doesNotMatch(JSON.stringify(servers[1].logs), /月台47/)
+  assert.doesNotMatch(JSON.stringify(servers[0].logs[1]), /月台47/)
+  db.put("characters", { ...chars[0], relations: "旧关系", profile: "m1" })
+  await sch.run(priv.id, { text: "还记得我的代号吗" })
+  assert.equal(db.history(priv.id).length, 4)
+  const last = JSON.stringify(servers[1].logs.at(-1))
+  assert.match(last, /旧关系/)
+  assert.match(last, /月台47/)
+  assert.equal(db.all("memories")[0].owner, "c0")
+})
+test("独立试用私聊只发本会话资料，不调用额外模型", async (t) => {
+  const { db, chars, sch, room, servers } = await setup(t)
+  const priv = db.put("rooms", { ...room, id: id(), kind: "private", members: ["c0"] })
+  db.put("characters", { ...chars[0], isolatedPrivate: true })
+  db.configure({
+    extract: "m1",
+    digest: "m1",
+    embed: "m1",
+    onEnd: true,
+    autoMemory: true,
+    recent: 60,
+    summary: 200,
+  })
+  for (const [text, scope, origin] of [
+    ["全局暗号", "global", ""],
+    ["别处暗号", "private", room.id],
+    ["本地暗号", "private", priv.id],
+  ] as const)
+    db.put("memories", {
+      ...memoryDefaults,
+      scope,
+      owner: "c0",
+      room: origin,
+      text,
+      id: id(),
+      created: 1,
+      updated: 1,
+      pinned: true,
+    })
+  for (let i = 0; i < 4; i++) await sch.run(priv.id, { text: "记住我的代号是星星" + "月".repeat(100) })
+  assert.equal(servers[0].logs.length, 4)
+  assert.equal(servers[1].logs.length, 0)
+  assert.match(JSON.stringify(servers[0].logs), /本地暗号/)
+  assert.doesNotMatch(JSON.stringify(servers[0].logs), /全局暗号|别处暗号/)
+})
+test("09 1200 条历史 · 人格/摘要/检索/预算", async (t) => {
+  const { db, run, room, sch } = await setup(t)
+  db.configure({ debug: true, input: 4000, recent: 1500, summary: 600 })
+  db.put("memories", {
+    ...memoryDefaults,
+    room: room.id,
+    text: "蓝莓派偏好",
+    created: 1,
+    updated: 1,
+    id: id(),
+    pinned: true,
+  })
+  db.transaction(() => {
+    for (let i = 0; i < 1200; i++)
+      db.write({
+        room: room.id,
+        id: id(),
+        round: id(),
+        time: i,
+        name: "我",
+        author: "",
+        text: "旧消息".repeat(50) + i,
+        state: "done",
+      })
+  })
+  await run("蓝莓", ["c0"])
+  const x = sch.debug.get(room.id) as any
+  assert.ok(x.summary.length && x.facts.includes("蓝莓派") && x.base.includes("PERSONA-0"))
+  assert.ok(tokens(JSON.stringify(x.prompt)) < 4000)
+  assert.equal(db.history(room.id).length, 1202)
+})
+test("10 超时/断网/401/429/500/404/错误格式/流中断；崩溃状态恢复与备份", async (t) => {
+  const { db, servers, room, run } = await setup(t)
+  for (const failure of ["超时", "断开", "401", "429", "500", "404", "格式", "流断"]) {
+    servers[0].state.failure = failure
+    db.put("providers", { ...db.get("providers", "p0")!, timeout: failure === "超时" ? 0.06 : 3 })
+    const r = await run("@甲 继续", ["c0", "c1"])
+    assert.deepEqual(r.spoken, ["c1"], failure)
+    assert.ok(r.errors.length)
+    assert.doesNotMatch(JSON.stringify(r), /secret-do-not-log/)
+  }
+  db.write({ ...db.history(room.id).at(-1)!, id: id(), state: "writing" })
+  verify(db.backup())
+  const other = new Store(db.dir)
+  assert.equal(other.history(room.id).at(-1)?.state, "partial")
+  other.close()
+})
+test("09b 可选摘要、缺失 usage 的估算、最新提问在超长接话时仍保留", async (t) => {
+  const { db, room, servers, run, sch } = await setup(t)
+  db.put("profiles", { ...profileDefaults, name: "摘要", model: "digest", id: "digest", provider: "p0" })
+  db.configure({ digest: "digest", recent: 120, summary: 300, debug: true, input: 1800 })
+  await run("历史".repeat(270), ["c0"])
+  await run("新问题", ["c0"])
+  assert.ok(db.usages().some((x) => x.task === "摘要" && x.estimated))
+  assert.equal((sch.debug.get(room.id) as any).summary, "压缩完成")
+  servers[0].state.answer = "非常长".repeat(900)
+  await run("@甲 仍要保留的用户问题", ["c0", "c1"])
+  assert.match(JSON.stringify(servers[1].logs.at(-1)), /仍要保留的用户问题/)
+})
+test("12 调度、向量、记忆统一统计；费用和请求限额", async (t) => {
+  const { db, run, servers } = await setup(t)
+  for (const name of ["judge", "embed", "extract"])
+    db.put("profiles", { ...profileDefaults, name, model: name, id: name, provider: "p0" })
+  db.configure({ judge: "judge", extract: "extract", embed: "embed" })
+  await run("记住我喜欢散步")
+  db.put("memories", { ...db.all("memories")[0], pinned: true })
+  await run("散步", ["c0"])
+  const usage = db.usages()
+  for (const job of ["调度", "向量", "提取", "聊天"])
+    assert.ok(
+      usage.some((x) => x.task === job),
+      job,
+    )
+  db.configure({ dayRequests: usage.length })
+  await run("更多", ["c0"])
+  assert.equal(db.usages().length, usage.length)
+  db.put("providers", { ...db.get("providers", "p0")!, priceIn: 10, priceOut: 100 })
+  db.configure({ dayRequests: 0, roundCost: 0.001, extract: "", embed: "" })
+  const n = servers[0].logs.length
+  assert.match((await run("收费", ["c0"])).errors.join(), /预算/)
+  assert.equal(servers[0].logs.length, n)
+})
+test("GM 只读本局，安排发言，禁止队友擅改状态，结束后退出", async (t) => {
+  const { db, servers, room, run } = await setup(t)
+  await run("日常秘密", ["c1"])
+  const old = db.history(room.id)[0]
+  controlStory(db, room, "start")
+  controlStory(db, room, "adjust", "c0", "失踪")
+  db.write({ ...old, id: id(), story: room.story!.id, excluded: true, text: "剧情外秘密" })
+  controlStory(db, room, "gm", "m0", "保持恐怖")
+  assert.equal(servers[0].logs.length, 0)
+  servers[0].state.answer = JSON.stringify({
+    scene: "雾笛响了。",
+    speakers: [1, 3, 3, 2],
+    changes: [],
+    recap: "灯塔门口",
+  })
+  servers[2].state.answer = "乙死了。"
+  const first = await run("四周有什么？")
+  assert.deepEqual(first.spoken, ["c2", "c1"], JSON.stringify(first.errors))
+  const sent = JSON.stringify(servers[0].logs[0].body)
+  assert.match(sent, /保持恐怖/)
+  assert.doesNotMatch(sent, /秘密|PERSONA|fake-|测试群/)
+  assert.match(JSON.stringify(servers[1].logs.at(-1)?.body), /GM 旁白.*雾笛响了/)
+  servers[0].state.answer = JSON.stringify({
+    scene: "门关上，丙留在外面。",
+    speakers: [3, 2],
+    changes: [{ id: 3, state: "分头行动" }],
+  })
+  assert.deepEqual((await run("门关了")).spoken, ["c1"])
+  assert.match(JSON.stringify(servers[0].logs.at(-1)?.body), /灯塔门口/)
+  const current = db.get("rooms", room.id)!
+  replay(db, current)
+  assert.deepEqual(current.story?.cast, { c0: "失踪", c2: "分头行动" })
+  await run("结束游戏")
+  await run("日常", ["c1"])
+  assert.equal(servers[0].logs.length, 2)
+  assert.doesNotMatch(JSON.stringify(servers[1].logs.at(-1)?.body), /雾笛响了|灯塔门口/)
+  assert.equal(db.get("rooms", room.id)?.story, undefined)
+})
+test("GM 点名优先、拒绝复活、无效响应回退、切换连接停止外发", async (t) => {
+  const { db, servers, room, run } = await setup(t)
+  controlStory(db, room, "start")
+  controlStory(db, room, "adjust", "c0", "死亡")
+  controlStory(db, room, "gm", "m0")
+  servers[0].state.answer = JSON.stringify({ scene: "来了", speakers: [3], changes: [] })
+  assert.deepEqual((await run("@乙 你怎么看？")).spoken, ["c1"])
+  servers[0].state.answer = JSON.stringify({
+    scene: "甲复活",
+    speakers: [1],
+    changes: [{ id: 1, state: "在场" }],
+  })
+  assert.match((await run("继续", ["c1"])).errors.join(), /GM/)
+  assert.equal(db.get("rooms", room.id)?.story?.cast.c0, "死亡")
+  servers[0].state.answer = "garbage"
+  assert.deepEqual((await run("丙失踪了", ["c1"])).spoken, ["c1"])
+  assert.equal(db.get("rooms", room.id)?.story?.cast.c2, "失踪")
+  db.put("profiles", { ...db.get("profiles", "m0")!, provider: "p2" })
+  await run("继续", ["c1"])
+  assert.equal(servers[2].logs.length, 0)
+  assert.equal(servers[0].logs.length, 3)
+})

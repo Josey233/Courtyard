@@ -1,0 +1,392 @@
+import { vertexBase, serviceAccount, forgetVertex } from "./vertex"
+import { Store, id } from "./db"
+import { Gateway, blank, type Vault } from "./gateway"
+import { Scheduler } from "./scheduler"
+import { controlStory, replay } from "./story"
+import { QualityCenter } from "./quality"
+import { base, jsonMap } from "./protocol"
+import {
+  bind,
+  charDefaults,
+  profileDefaults,
+  providerDefaults,
+  memoryDefaults,
+  type Secret,
+  type Entities,
+  type Room,
+  type Character,
+  type Message,
+  type Profile,
+  type Provider,
+  type Memory,
+  type Settings,
+} from "../types"
+const requireText = (s: string, msg: string) => {
+  if (!s?.trim()) throw Error("请填写" + msg)
+  return s.trim()
+}
+function checkNumber(n: number, min = 0, max = 1e9) {
+  if (!Number.isFinite(n) || n < min || n > max) throw Error("请输入 " + min + " 至 " + max + " 之间的数值")
+}
+function fields<T extends object>(defaults: T, v: any): T {
+  return Object.fromEntries(Object.keys(defaults).map((k) => [k, v[k] ?? (defaults as any)[k]])) as T
+}
+function validate(m: Profile) {
+  requireText(m.model, "模型 ID")
+  checkNumber(m.max, 1, 10000000)
+  checkNumber(m.context, 256, 10000000)
+  if (m.max >= m.context) throw Error("上下文应大于输出预留")
+  if (!Number.isInteger(m.max) || !Number.isInteger(m.context)) throw Error("输出与上下文长度应为整数")
+  if (m.temperature !== "") checkNumber(Number(m.temperature), 0, 5)
+  if (m.topP !== "") checkNumber(Number(m.topP), 0, 1)
+  if (m.extra) jsonMap(m.extra)
+  for (const cost of [m.priceIn, m.priceOut, m.freeTokens, Number(m.priceCache)]) checkNumber(cost)
+}
+export class Service {
+  quality: QualityCenter
+  api: Gateway
+  scheduler: Scheduler
+  tests = new Map<string, AbortController>()
+  pending = new Set<Promise<unknown>>()
+  closing = false
+  constructor(
+    public db: Store,
+    vault: Vault,
+    public notify: (key: string) => void,
+  ) {
+    this.api = new Gateway(db, vault)
+    this.quality = new QualityCenter(this.api, this.tests, () => notify(""))
+    this.scheduler = new Scheduler(db, this.api, notify)
+  }
+  track<T>(p: Promise<T>) {
+    this.pending.add(p)
+    p.finally(() => this.pending.delete(p)).catch(() => {})
+    return p
+  }
+  cancel() {
+    this.scheduler.stop()
+    this.tests.forEach((x) => x.abort())
+  }
+  async close() {
+    this.closing = true
+    this.cancel()
+    await Promise.allSettled([...this.pending])
+    forgetVertex()
+    this.db.close()
+  }
+  saveSettings(v: Settings) {
+    for (const k of [
+      "replies",
+      "each",
+      "requests",
+      "seconds",
+      "input",
+      "recent",
+      "every",
+      "minutes",
+    ] as const)
+      checkNumber(v[k], 1, 10000000)
+    for (const k of [
+      "memory",
+      "recall",
+      "summary",
+      "roundCost",
+      "dayCost",
+      "monthCost",
+      "dayRequests",
+    ] as const)
+      checkNumber(v[k])
+    for (const k of [
+      "replies",
+      "each",
+      "requests",
+      "seconds",
+      "input",
+      "recent",
+      "every",
+      "minutes",
+      "recall",
+      "dayRequests",
+    ] as const)
+      if (!Number.isInteger(v[k])) throw Error("次数与长度应为整数")
+    checkNumber(v.replies, 1, 50)
+    checkNumber(v.seconds, 1, 86400)
+    if (!v.debug) this.scheduler.debug.clear()
+    this.db.configure(fields(this.db.settings, v))
+  }
+  async save(kind: Entities, v: any) {
+    const db = this.db,
+      key = v.id || id(),
+      name = kind === "memories" ? "" : requireText(v.name, "名称")
+    if (kind === "providers") {
+      const old = db.get(kind, key)
+      const p: Provider = {
+        ...fields(providerDefaults, v),
+        name,
+        id: key,
+        url: v.protocol === "vertex" ? vertexBase(v) : base(requireText(v.url, "API 根地址")),
+      }
+      if (!Number.isInteger(p.retries) || !Number.isInteger(p.parallel)) throw Error("重试与并发应为整数")
+      checkNumber(p.timeout, 1, 3600)
+      checkNumber(p.retries, 0, 10)
+      checkNumber(p.parallel, 1, 64)
+      for (const cost of [p.priceIn, p.priceOut, p.credit]) checkNumber(cost)
+      const change =
+        old &&
+        (old.url !== p.url ||
+          ((p.protocol === "vertex" || old.protocol === "vertex") &&
+            (p.protocol !== old.protocol || p.vertexMode !== old.vertexMode)))
+      let secret: Secret = { ...blank }
+      if (!change && old && !v.clear) secret = await this.api.secret(key)
+      for (const field of ["key", "headers", "proxy"] as const)
+        if (v[field]?.trim()) secret[field] = v[field].trim()
+      if (p.protocol === "vertex") {
+        p.auth = "auto"
+        p.models = []
+        secret.headers = ""
+        forgetVertex(key)
+        if (p.vertexMode === "account") {
+          secret.key = ""
+          if (v.account) secret.account = v.account
+          serviceAccount(secret.account)
+        } else {
+          delete secret.account
+          if (!secret.key || secret.key.startsWith("{")) throw Error("请填写有效的 Google Cloud API Key")
+        }
+        if (!old && !p.model.trim()) throw Error("请填写 Vertex AI 模型 ID")
+      }
+      jsonMap(secret.headers)
+      if (secret.proxy) {
+        try {
+          const u = new URL(secret.proxy)
+          if (!/^https?:$/.test(u.protocol)) throw Error()
+        } catch {
+          throw Error("代理地址需要有效的 HTTP(S) URL")
+        }
+      }
+      p.secured = Object.values(secret).some(Boolean)
+      p.status = "未测试"
+      const cipher = p.secured ? await this.api.vault.seal(JSON.stringify(secret)) : null
+      db.transaction(() => {
+        db.set("secret:" + key, cipher)
+        db.put(kind, p)
+      })
+      if (!old && p.model.trim())
+        await this.save("profiles", {
+          ...profileDefaults,
+          provider: key,
+          name: p.name + " · " + p.model,
+          model: p.model,
+        })
+    } else if (kind === "profiles") {
+      const m = { ...fields(profileDefaults, v), name, id: key }
+      if (!db.get("providers", m.provider)) throw Error("请选择连接")
+      validate(m)
+      db.put(kind, m)
+    } else if (kind === "characters") {
+      const c: Character = { ...fields(charDefaults, v), name, id: key }
+      const m = db.get("profiles", c.profile)
+      if (!m) throw Error("请选择已配置的模型")
+      if (c.avatar && !/^data:image\/(png|jpeg|webp);base64,/.test(c.avatar))
+        throw Error("头像需要 PNG、JPEG 或 WebP")
+      if (db.all(kind).some((x) => x.id !== key && x.name === name))
+        throw Error("请使用不同的角色名，方便点名")
+      checkNumber(c.budget)
+      checkNumber(c.input)
+      validate(bind(c, m))
+      for (const k of [c.active, c.priority, c.interrupt, c.tease]) checkNumber(k, 0, 100)
+      const prev = db.get(kind, key)
+      db.transaction(() => {
+        if (prev) db.put("versions", { ...prev, cid: key, id: id(), time: Date.now() })
+        db.put(kind, c)
+      })
+    } else if (kind === "rooms") {
+      const old = db.get(kind, key)
+      const members = [...new Set<string>(v.members)],
+        muted = members.filter((k) => v.muted?.includes(k))
+      if (!members.length || members.some((k) => !db.get("characters", k))) throw Error("请选择成员")
+      if (v.kind === "private" && members.length !== 1) throw Error("私聊仅能选择一位成员")
+      if (old && (v.kind !== old.kind || (old.kind === "private" && members[0] !== old.members[0])))
+        throw Error("请另建聊天以保护私聊历史")
+      this.scheduler.stop(key)
+      db.put(kind, {
+        id: key,
+        name,
+        kind: v.kind,
+        members,
+        muted,
+        story: old?.story,
+        mural: old?.mural,
+        updated: Date.now(),
+      })
+    } else if (kind === "memories") {
+      const old = db.get(kind, key),
+        now = Date.now()
+      const m: Memory = {
+        ...fields(memoryDefaults, v),
+        id: key,
+        text: requireText(v.text, "内容"),
+        updated: now,
+        created: old?.created || now,
+      }
+      checkNumber(m.importance, 0, 100)
+      checkNumber(m.confidence, 0, 100)
+      if (m.scope === "private" && !db.get("characters", m.owner)) throw Error("请选择私聊角色")
+      if (m.scope === "room" && !db.get("rooms", m.room)) throw Error("请选择聊天")
+      if (
+        old &&
+        (old.text !== m.text || old.scope !== m.scope || old.room !== m.room || old.owner !== m.owner)
+      )
+        m.auto = false
+      if (m.scope !== "private") m.owner = ""
+      if (m.scope === "global") m.room = ""
+      if (m.source && !db.message(m.source)) throw Error("找不到来源消息")
+      db.put(kind, m)
+    } else throw Error("不支持修改")
+    return key
+  }
+  remove(kind: Entities, key: string) {
+    const db = this.db
+    if (kind === "providers" && db.all("profiles").some((x) => x.provider === key))
+      throw Error("请先删除或调整关联模型")
+    if (
+      kind === "profiles" &&
+      (db.all("characters").some((x) => x.profile === key) ||
+        [db.settings.extract, db.settings.digest, db.settings.embed, db.settings.judge].includes(key))
+    )
+      throw Error("请先更换角色或设置中的绑定")
+    if (kind === "characters" && db.all("rooms").some((x) => x.members.includes(key)))
+      throw Error("请先从聊天中移除成员。保留私聊的角色可直接禁言。")
+    if (!["providers", "profiles", "characters", "memories"].includes(kind)) throw Error("不支持删除")
+    if (kind === "providers") forgetVertex(key)
+    db.remove(kind, key)
+  }
+  async test(pId: string, mId?: string, manual?: string) {
+    const db = this.db,
+      p = db.get("providers", pId)
+    if (!p) throw Error("请先保存连接")
+    if (this.tests.has(pId)) throw Error("测试中")
+    const m = mId
+      ? db.get("profiles", mId)
+      : { ...profileDefaults, provider: pId, id: "", model: manual || p.model }
+    if (!m || m.provider !== pId) throw Error("模型与连接不匹配")
+    const list = !mId && !manual
+    const control = new AbortController()
+    this.tests.set(pId, control)
+    try {
+      const answer = await this.api.call(m, { signal: control.signal }, list ? "模型列表" : "测试", {
+        system: "请简短回复。",
+        history: [{ role: "user", content: "请仅回答 OK" }],
+      })
+      if (list) p.models = JSON.parse(answer)
+      p.status = list ? "已连接 · " + p.models.length + " 个模型" : "模型调用成功"
+      return list ? p.status : "模型回复 · " + answer.slice(0, 160)
+    } catch (e) {
+      p.status = (e as Error).message
+      throw e
+    } finally {
+      const current = db.get("providers", pId)
+      if (current?.url === p.url) db.put("providers", { ...current, status: p.status, models: p.models })
+      this.tests.delete(pId)
+    }
+  }
+  story(key: string, op: string, actor?: string, state?: string) {
+    const r = this.db.get("rooms", key)
+    if (!r) throw Error("找不到聊天")
+    if (this.scheduler.live.has(key)) {
+      if (op !== "end") throw Error("请等本轮结束或先停止发言")
+      this.scheduler.stop(key)
+    }
+    this.db.transaction(() => controlStory(this.db, r, op, actor, state))
+    this.scheduler.debug.delete(key)
+    this.notify(key)
+  }
+  edit(key: string, text?: string) {
+    const db = this.db,
+      m = db.message(key)
+    if (!m) return
+    if (text != null && m.author) throw Error("只能编辑自己的消息")
+    this.scheduler.stop(m.room)
+    db.transaction(() => {
+      if (text == null) db.db.prepare("delete from messages where id=?").run(key)
+      else db.write({ ...m, text: requireText(text, "消息") })
+      for (const x of db.all("memories").filter((x) => x.source === key && x.auto))
+        db.put("memories", { ...x, valid: false, updated: Date.now() })
+      db.set("summary:" + m.room, null)
+      const r = db.get("rooms", m.room)
+      if (r?.story && m.story === r.story.id) replay(db, r)
+    })
+    this.scheduler.debug.delete(m.room)
+  }
+  branch(key: string) {
+    const db = this.db,
+      m = db.message(key)
+    if (!m) throw Error("找不到消息")
+    const room = db.get("rooms", m.room)!
+    const dest: Room = { ...room, id: id(), name: room.name + " · 分支", updated: Date.now() }
+    if (dest.story?.id !== m.story) delete dest.story
+    if(dest.story) delete dest.story.gm
+    const ids = new Map<string, string>()
+    db.transaction(() => {
+      db.put("rooms", dest)
+      for (const x of db.history(m.room)) {
+        const newId = id()
+        ids.set(x.id, newId)
+        db.write({
+          ...x,
+          id: newId,
+          room: dest.id,
+          reply: ids.get(x.reply || ""),
+          state: x.state === "writing" ? "partial" : x.state,
+        })
+        if (x.id === key) break
+      }
+      if (dest.story) replay(db, dest)
+    })
+    return dest.id
+  }
+  history(key: string, count: number, anchor?: string) {
+    const db = this.db
+    if (anchor && db.message(anchor)?.room === key)
+      count = Math.max(
+        count,
+        Number(
+          db.db
+            .prepare(
+              "select count(*) n from messages where room=? and seq>=(select seq from messages where id=?)",
+            )
+            .get(key, anchor)?.n,
+        ) + 10,
+      )
+    const rows = db.history(key, count + 1)
+    const last = db.rows<any>(
+      "select body from docs where kind='rounds' and json_extract(body,'$.room')=? order by rowid desc limit 1",
+      key,
+    )[0]
+    return { messages: rows.slice(-count), more: rows.length > count, last }
+  }
+  async extract(key: string) {
+    const r = this.db.get("rooms", key)
+    if (!r) throw Error("请选择聊天")
+    const ctrl = new AbortController()
+    this.tests.set(key, ctrl)
+    try {
+      await this.scheduler.memory.extract({ room: r, signal: ctrl.signal }, true)
+    } finally {
+      this.tests.delete(key)
+    }
+  }
+  exportData(kind: string, key: string) {
+    if (kind === "card") {
+      const c = this.db.get("characters", key)!
+      return { ...c, id: "", profile: "" }
+    }
+    if (kind === "room") return { room: this.db.get("rooms", key), messages: this.db.history(key) }
+    if (kind === "memories") return this.db.all("memories")
+    return {
+      rooms: this.db.all("rooms").map((r) => ({ room: r, messages: this.db.history(r.id) })),
+      characters: this.db.all("characters"),
+      memories: this.db.all("memories"),
+    }
+  }
+}

@@ -1,0 +1,986 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import Markdown from "react-markdown"
+import gfm from "remark-gfm"
+import {
+  Drama,
+  Plus,
+  AtSign,
+  ChevronRight,
+  ChevronDown,
+  Search,
+  MessagesSquare,
+  UsersRound,
+  VolumeX,
+  Volume2,
+  Square,
+  SlidersHorizontal,
+  Reply,
+  Copy,
+  CornerDownRight,
+  Trash2,
+  Pencil,
+  RefreshCw,
+  GitBranch,
+  PanelRight,
+  FileDown,
+  X,
+  Braces,
+  Send,
+  ArrowDown,
+  Settings2,
+  MessageCirclePlus,
+} from "lucide-react"
+import { Avatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
+import type { Room, Character, Message, Round, WaitClock } from "../types"
+import { rolesInStory } from "../types"
+import { Banner, RoomCover, DecorPicker, sceneOf, Postcard, roomArt, Watermark } from "./art"
+import { Charm, Face } from "./portraits"
+function LiveStatus({ name, clock }: { name: string; clock?: WaitClock }) {
+  const [, refresh] = useState(0)
+  useEffect(() => {
+    if (!clock) return
+    const id = window.setInterval(() => refresh((n) => n + 1), 200)
+    return () => window.clearInterval(id)
+  }, [clock?.kind, clock?.at])
+  if (!clock) return <>{name}…</>
+  const diff = Date.now() - clock.at
+  const label =
+    clock.kind === "retry"
+      ? diff < 0
+        ? Math.ceil(-diff / 1000) + " 秒后重试"
+        : "正在重试"
+      : "等待首字 " + Math.max(0, Math.floor(diff / 1000)) + " 秒"
+  return (
+    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+      {name} · {label}
+    </span>
+  )
+}
+function Empty({ ui }: { ui: UI }) {
+  const d = ui.data
+  const steps = [
+    {
+      title: "添加 API 连接",
+      desc: "连接服务并选好模型",
+      done: !!d.profiles.length,
+      click: () => ui.go("连接"),
+    },
+    {
+      title: "创建角色",
+      desc: "写下人格与称呼",
+      done: !!d.characters.length,
+      click: () => ui.open("characters"),
+    },
+    {
+      title: "新建聊天",
+      desc: "邀请一位或多位成员",
+      done: false,
+      click: () => ui.open("rooms"),
+    },
+  ]
+  return (
+    <div className="welcome">
+      <div className="invitation">
+        <Banner scene={d.settings.scene} />
+        <div className="intro">
+          <h1>
+            <span>✧</span> 欢迎来到庭院 <span>✧</span>
+          </h1>
+          <p>
+            {!steps[0].done
+              ? "先连接模型，再邀请你的朋友入座。"
+              : !steps[1].done
+                ? "写下名字和性格，让你的第一位朋友加入庭院。"
+                : "一切就绪，来聊点什么吧。"}
+          </p>
+          <div className="steps">
+            {steps.map((x, i) => (
+              <button
+                key={x.title}
+                className={steps.findIndex((s) => !s.done) === i ? "current" : ""}
+                disabled={i > 0 && !steps[i - 1].done}
+                onClick={x.click}
+              >
+                <Charm kind={i === 0 ? "star" : i === 1 ? "whale" : "letter"} size={54} />
+                <div>
+                  <b>{x.title}</b>
+                  <small>{x.done ? "已完成" : x.desc}</small>
+                </div>
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+export function Chat({ ui }: { ui: UI }) {
+  const [q, set] = useState("")
+  const [imported, read] = useState<{ authors: string[]; count: number }>(),
+    [priv, toggle] = useState(true),
+    [name, rename] = useState(""),
+    [map, assign] = useState<Record<string, string>>({})
+  const { rooms, characters } = ui.data
+  const r = rooms.find((x) => x.id === ui.room)
+  return (
+    <div className="chatLayout">
+      <aside className="rooms">
+        <header>
+          <h2>聊天</h2>
+          <i />
+          <button
+            title="导入聊天记录"
+            onClick={async () => {
+              const x = await call("readHistory")
+              if (x) {
+                assign({})
+                read(x)
+              }
+            }}
+          >
+            <FileDown />
+          </button>
+          <button className="tile" title="新建聊天" onClick={() => ui.open("rooms")}>
+            <Plus />
+          </button>
+        </header>
+        <label className="find">
+          <Search />
+          <input placeholder="搜索聊天" value={q} onChange={(e) => set(e.target.value)} />
+        </label>
+        {!rooms.length && (
+          <div className="roomHint">
+            <Charm kind="cloud" size={83} />
+            还没有聊天
+          </div>
+        )}
+        <div className="roomList">
+          {rooms
+            .filter((x) => x.name.includes(q))
+            .map((x) => (
+              <button
+                className={"roomRow " + (x.id === ui.room ? "selected" : "")}
+                key={x.id}
+                onClick={() => ui.select(x.id)}
+              >
+                {x.kind === "group" ? (
+                  <span className="groupTile avatars">
+                    {x.members.slice(0, 2).map((k) => (
+                      <Avatar key={k} c={characters.find((c) => c.id === k)} size={31} />
+                    ))}
+                  </span>
+                ) : (
+                  <Avatar c={characters.find((c) => c.id === x.members[0])} />
+                )}
+                <div className="grow">
+                  <b>{x.name}</b>
+                  <small>
+                    {ui.data.running[x.id] ? (
+                      <LiveStatus name={ui.data.running[x.id]} clock={ui.data.clocks[x.id]} />
+                    ) : x.kind === "group" ? (
+                      x.members.length + " 位成员"
+                    ) : (
+                      "私聊"
+                    )}
+                  </small>
+                </div>
+              </button>
+            ))}
+        </div>
+        <button className="albumLink" onClick={() => ui.go("画册")}>
+          <span className="duo">
+            {sceneOf(ui.data.settings.scene)
+              .people.slice(0, 2)
+              .map((n, i) => (
+                <Face key={n} at={n} size={48} pose={i} />
+              ))}
+          </span>
+          <div>
+            <b>庭院画册</b>
+            <small>切换风景</small>
+          </div>
+          <ChevronRight />
+        </button>
+      </aside>
+      {imported && (
+        <Modal
+          title={"导入 " + imported.count + " 条消息"}
+          close={() => read(undefined)}
+          label="导入为新聊天"
+          save={async () => {
+            const key = await call("importHistory", { name, map, priv })
+            read(undefined)
+            ui.select(key)
+            if (confirm("现在从已导入的原文提取长期记忆？已配置的辅助模型可能接收内容及产生费用。"))
+              await call("extract", key)
+          }}
+        >
+          <div className="grid">
+            <label>
+              新聊天名称
+              <input value={name} onChange={(e) => rename(e.target.value)} />
+            </label>
+            <label className="toggle">
+              一对一私聊
+              <input type="checkbox" checked={priv} onChange={(e) => toggle(e.target.checked)} />
+            </label>
+            <p className="full">为文件里的每个作者指定身份。群聊全员可见该聊天原文。</p>
+            {imported.authors.map((a) => (
+              <label key={a}>
+                {a}
+                <select value={map[a] || ""} onChange={(e) => assign({ ...map, [a]: e.target.value })}>
+                  <option value="">请选择</option>
+                  <option value="user">我</option>
+                  {characters.map((c) => (
+                    <option value={c.id} key={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {r ? <Conversation ui={ui} r={r} key={r.id} /> : <Empty ui={ui} />}
+    </div>
+  )
+}
+function MessageItem({
+  m,
+  c,
+  quoted,
+  jump,
+  action,
+}: {
+  m: Message
+  c?: Character
+  quoted?: Message
+  jump: (m: string) => void
+  action: (op: string, m: Message) => void
+}) {
+  const [expanded, set] = useState(false)
+  const own = !m.author,
+    fold = m.text.length > 1500 && !expanded
+  return (
+    <article id={"msg" + m.id} className={own ? "mine" : ""}>
+      {m.ruling ? (
+        <span className="gmIcon">
+          <Drama />
+        </span>
+      ) : (
+        <Avatar c={c} title={m.name} size={36} />
+      )}
+      <div className="body">
+        <div className="by">
+          <b>{m.name}</b>
+          <time>{date(m.time)}</time>
+          {m.story && (
+            <small title="这条消息仅属于本局，不写入日常记忆">{m.excluded ? "剧情外" : "剧情"}</small>
+          )}
+          {m.firstMs != null && (
+            <small title="本次请求到首个可见文字的时间">
+              首字 {m.firstMs < 100 ? "<0.1" : (m.firstMs / 1000).toFixed(1)} 秒
+            </small>
+          )}
+          {m.model && (
+            <small title={m.model}>{m.model === "gemini-3.8-flash" ? "3.8 Flash · 临时" : "Helium"}</small>
+          )}
+          {m.state !== "done" && <em>{m.state === "writing" ? "正在输入…" : "已中断"}</em>}
+        </div>
+        {m.reply && (
+          <button className="quote" onClick={() => jump(m.reply!)}>
+            <CornerDownRight />
+            {quoted ? quoted.name + " · " + quoted.text.slice(0, 75).replace(/[*_~]/g, "") : "定位引用消息"}
+          </button>
+        )}
+        <div className={"bubble " + (fold ? "folded" : "")}>
+          <Markdown
+            remarkPlugins={[gfm]}
+            skipHtml
+            components={{
+              img: () => null,
+              a: ({ children, href }) => <span title={href}>{children}</span>,
+              pre: ({ children }) => (
+                <pre>
+                  <button
+                    title="复制代码"
+                    onClick={(e) =>
+                      navigator.clipboard
+                        .writeText(e.currentTarget.parentElement?.querySelector("code")?.innerText || "")
+                        .then(() => toast("代码已复制"))
+                    }
+                  >
+                    <Copy />
+                  </button>
+                  {children}
+                </pre>
+              ),
+            }}
+          >
+            {m.text}
+          </Markdown>
+        </div>
+        {m.text.length > 1500 && (
+          <button className="text" onClick={() => set(!expanded)}>
+            {expanded ? "收起" : "展开全文"}
+            <ChevronDown />
+          </button>
+        )}
+        <div className="msgActions">
+          {(
+            [
+              ["引用", Reply],
+              ["复制", Copy],
+              own ? ["编辑", Pencil] : ["重新生成", RefreshCw],
+              ["从此处分支", GitBranch],
+              ["删除", Trash2],
+            ] as const
+          )
+            .filter(([op]) => !m.ruling || op !== "重新生成")
+            .map(([op, Icon]) => (
+              <button key={String(op)} title={String(op)} onClick={() => action(String(op), m)}>
+                <Icon />
+              </button>
+            ))}
+        </div>
+      </div>
+    </article>
+  )
+}
+function Director({ r, ui, busy }: { r: Room; ui: UI; busy: boolean }) {
+  const gm = r.story?.gm
+  const [profile, choose] = useState(gm?.profile || "")
+  const [direction, setDirection] = useState(gm?.direction || "")
+  const models = ui.data.profiles.filter((m) =>
+    ui.data.providers.some((p) => p.id === m.provider && p.enabled),
+  )
+  const selected = models.find((m) => m.id === profile)
+  const provider = ui.data.providers.find((p) => p.id === selected?.provider)
+  const save = async () => {
+    await call("story", { key: r.id, op: "gm", actor: profile, state: direction })
+    toast(profile ? "本局 GM 已启用，下次发消息时介入" : "已切回本地判断")
+  }
+  return (
+    <section className="gmPanel">
+      <label>
+        本局主持 · {gm ? "AI 已开启" : "本地判断"}
+        <select
+          aria-label="本局主持"
+          value={profile}
+          disabled={busy}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">本地判断 · 不额外调用模型</option>
+          {profile && !selected && (
+            <option value={profile} disabled>
+              模型不可用
+            </option>
+          )}
+          {models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {ui.data.providers.find((p) => p.id === m.provider)?.name} · {m.model}
+            </option>
+          ))}
+        </select>
+      </label>
+      {profile && (
+        <>
+          <label>
+            导演要求 · 随时可改
+            <textarea
+              rows={2}
+              maxLength={240}
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
+              placeholder="保持灵异恐怖，围绕灯塔失联的原因推进。保留悬念，让玩家自己做决定。"
+            />
+          </label>
+          <p>
+            每次发送普通游戏消息，额外请求一次 GM。会向 {provider?.url}{" "}
+            发送本局开场、近期剧情、主线摘要、导演要求和角色名及状态。中转站可能留存内容，请勿输入隐私。结束游戏后自动关闭。
+          </p>
+        </>
+      )}
+      {(gm || profile) && (
+        <button className="outline" disabled={busy || (!!profile && !selected)} onClick={save}>
+          {!profile ? "切回本地判断" : gm?.profile === profile ? "保存主持设置" : "确认启用本局 GM"}
+        </button>
+      )}
+    </section>
+  )
+}
+function Conversation({ ui, r }: { ui: UI; r: Room }) {
+  const [messages, set] = useState<Message[]>([]),
+    [last, status] = useState<Round>(),
+    [more, hasMore] = useState(false),
+    [count, limit] = useState(70)
+  const [members, panel] = useState(window.innerWidth > 1080),
+    [input, type] = useState(""),
+    [reply, quote] = useState<Message>(),
+    [edit, editing] = useState<Message>()
+  const [discussion, mode] = useState(""),
+    [cost, fee] = useState(ui.data.settings.roundCost),
+    [requests, maxReq] = useState(ui.data.settings.requests),
+    [seconds, duration] = useState(ui.data.settings.seconds)
+  const [only, pick] = useState<string[]>([]),
+    [quota, cap] = useState(ui.data.settings.replies),
+    [popup, menu] = useState(""),
+    [debug, inspect] = useState(""),
+    [query, search] = useState(""),
+    [found, results] = useState<Message[]>([])
+  const area = useRef<HTMLTextAreaElement>(null),
+    scroll = useRef<HTMLDivElement>(null),
+    bottom = useRef(true),
+    loading = useRef(0),
+    [anchor, target] = useState(""),
+    prevHeight = useRef(0),
+    [away, setAway] = useState(false)
+  const chars = r.members.map((k) => ui.data.characters.find((c) => c.id === k)!).filter(Boolean)
+  const running = ui.data.running[r.id]
+  const available = (c: Character) => !r.story || (r.story.cast[c.id] ?? "在场") === "在场"
+  const active = chars.filter(available)
+  const changeStory = async (op: string, actor?: string, state?: string) => {
+    await call("story", { key: r.id, op, actor, state })
+    if (op !== "adjust") {
+      menu("")
+      pick([])
+      mode("")
+      quote(undefined)
+      toast(op === "end" ? "游戏已结束，恢复正常群聊" : "情景模拟已开启")
+    }
+  }
+  useEffect(() => {
+    let valid = true
+    call("history", { key: r.id, count, anchor }).then((x) => {
+      if (valid) {
+        set(x.messages)
+        hasMore(x.more)
+        status(x.last)
+        if (x.messages.length > count) limit(x.messages.length)
+      }
+    })
+    return () => {
+      valid = false
+    }
+  }, [ui.rev, count, anchor])
+  useLayoutEffect(() => {
+    const el = scroll.current!
+    if (anchor) {
+      const node = document.getElementById("msg" + anchor)
+      if (node) {
+        node.scrollIntoView({ block: "center" })
+        node.animate([{ background: "var(--accent)" }, { background: "transparent" }], 1100)
+        target("")
+        bottom.current = false
+      } else if (!more) {
+        target("")
+        toast("无法定位，消息可能已删除")
+      }
+    } else if (prevHeight.current) {
+      el.scrollTop += el.scrollHeight - prevHeight.current
+      prevHeight.current = 0
+    } else if (bottom.current) el.scrollTop = el.scrollHeight
+  }, [messages])
+  useEffect(() => {
+    if (popup === "查找消息") {
+      let on = true
+      call("search", { key: r.id, query }).then((x) => {
+        if (on) results(x)
+      })
+      return () => {
+        on = false
+      }
+    }
+  }, [query, popup])
+  useEffect(() => {
+    function keys(e: KeyboardEvent) {
+      if (e.ctrlKey && e.key === "f") {
+        e.preventDefault()
+        menu("查找消息")
+      }
+      if (e.key === "Escape" && !document.querySelector("dialog")) {
+        quote(undefined)
+        editing(undefined)
+        if (running) call("cancel", r.id)
+      }
+    }
+    window.addEventListener("keydown", keys)
+    return () => window.removeEventListener("keydown", keys)
+  }, [running])
+  function send(action: any) {
+    bottom.current = true
+    return call("send", { key: r.id, action })
+  }
+  async function submit() {
+    if (!input.trim()) return
+    if (edit) await call("edit", { key: edit.id, text: input })
+    else {
+      if (discussion && cost <= 0) {
+        menu("本回合设置")
+        toast("请为讨论设置费用上限")
+        return
+      }
+      await send({ text: input, reply: reply?.id, only, limit: quota, discussion, seconds, requests, cost })
+      mode("")
+    }
+    type("")
+    quote(undefined)
+    editing(undefined)
+    pick([])
+    cap(ui.data.settings.replies)
+    area.current?.focus()
+  }
+  function action(op: string, m: Message) {
+    if (op === "引用") {
+      quote(m)
+      editing(undefined)
+      area.current?.focus()
+    }
+    if (op === "复制") navigator.clipboard.writeText(m.text).then(() => toast("已复制"))
+    if (op === "编辑") {
+      editing(m)
+      type(m.text)
+      quote(undefined)
+      area.current?.focus()
+    }
+    if (op === "重新生成" && confirm("用此角色当前绑定的模型重新生成？成功后将替换此条回复。"))
+      send({ redo: m.id })
+    if (op === "从此处分支") call("branch", m.id).then((key) => ui.select(key))
+    if (op === "删除" && confirm("删除这条消息？")) call("edit", { key: m.id })
+  }
+  const memberNames = chars
+    .filter((c) => only.includes(c.id))
+    .map((c) => c.name)
+    .join("、")
+  const close = () => menu("")
+  const art = roomArt(r, ui)
+  return (
+    <>
+      <section
+        className={
+          "conversation " + (art.key === "plain" ? "minimal" : "illustrated") + (art.shade ? " tinted" : "")
+        }
+        style={{ "--paint": art.shade } as React.CSSProperties}
+      >
+        <Watermark art={art} scroll={scroll} more={more} />
+        <header className="chatTitle">
+          <div className="grow">
+            <h3>{r.name}</h3>
+            <small>
+              {running ? (
+                <LiveStatus name={running} clock={ui.data.clocks[r.id]} />
+              ) : r.kind === "group" ? (
+                r.story ? (
+                  "情景模拟 · " + active.length + "/" + chars.length + " 在场"
+                ) : (
+                  chars.length + " 位成员 · " + ui.data.settings.mode + "模式"
+                )
+              ) : (
+                "一对一私聊"
+              )}
+            </small>
+          </div>
+          {r.kind === "group" && (
+            <button
+              className={r.story ? "storyActive" : ""}
+              title="情景模拟"
+              aria-label="情景模拟"
+              onClick={() => menu("情景模拟")}
+            >
+              <Drama />
+            </button>
+          )}
+          <DecorPicker ui={ui} r={r} />
+          <button onClick={() => menu("查找消息")} title="查找消息 Ctrl+F">
+            <Search />
+          </button>
+          <button onClick={() => call("export", { kind: "room", key: r.id })} title="导出聊天">
+            <FileDown />
+          </button>
+          <button title="成员与设置" onClick={() => panel(!members)}>
+            <PanelRight />
+          </button>
+        </header>
+        {r.story && (
+          <div className="storyStrip">
+            <button title="调整在场状态" onClick={() => menu("情景模拟")}>
+              <Drama /> {r.story.gm ? "GM · " : ""}在场 {active.length}/{chars.length}
+            </button>
+            <div>
+              {chars
+                .filter((c) => !available(c))
+                .map((c) => (
+                  <button key={c.id} onClick={() => menu("情景模拟")}>
+                    {c.name} · {r.story!.cast[c.id]}
+                  </button>
+                ))}
+              {active.length === chars.length && <small>全员在场</small>}
+            </div>
+            <button onClick={() => changeStory("end")}>结束游戏</button>
+          </div>
+        )}
+        <div
+          className="history"
+          ref={scroll}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            setAway(!bottom.current)
+          }}
+        >
+          {!more && <RoomCover art={art} />}
+          {more && (
+            <button
+              className="load"
+              onClick={() => {
+                prevHeight.current = scroll.current!.scrollHeight
+                limit(count + 100)
+              }}
+            >
+              载入更早的消息
+            </button>
+          )}
+          {!messages.length && (
+            <div className="newRoom">
+              <div className="assembled">
+                {chars.slice(0, 6).map((c) => (
+                  <Avatar c={c} key={c.id} size={54} />
+                ))}
+              </div>
+              <h2>{r.name}</h2>
+              <p>发一条消息，开始这段对话。</p>
+            </div>
+          )}
+          {messages.map((m) => (
+            <MessageItem
+              key={m.id}
+              m={m}
+              c={chars.find((c) => c.id === m.author)}
+              quoted={messages.find((x) => x.id === m.reply)}
+              jump={target}
+              action={action}
+            />
+          ))}
+        </div>
+        {away && (
+          <button
+            className="down"
+            title="回到最新消息"
+            onClick={() =>
+              scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })
+            }
+          >
+            <ArrowDown />
+          </button>
+        )}
+        {last &&
+          !running &&
+          (last.errors.length > 0 || last.state === "回合超时" || last.state === "异常退出") && (
+            <div className="roundError">{last.errors.join(" · ") || last.state}</div>
+          )}
+        <div className="composer">
+          {(reply || edit) && (
+            <div className="replyBox">
+              <Reply />
+              {edit ? "编辑消息" : reply?.name + " · " + reply?.text.slice(0, 64)}
+              <i />
+              <button
+                onClick={() => {
+                  if (edit) type("")
+                  quote(undefined)
+                  editing(undefined)
+                }}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          <textarea
+            ref={area}
+            placeholder="输入消息，@ 提到成员"
+            value={input}
+            onChange={(e) => type(e.target.value)}
+            onKeyDown={(e) => {
+              if (!e.nativeEvent.isComposing && e.key === "Enter" && !e.shiftKey && e.keyCode !== 229) {
+                e.preventDefault()
+                submit()
+              }
+            }}
+          />
+          <div className="bar">
+            <button title="提到成员" onClick={() => menu("提到成员")}>
+              <AtSign />
+            </button>
+            <button title="本回合设置" onClick={() => menu("本回合设置")}>
+              <SlidersHorizontal />
+              {only.length || quota !== ui.data.settings.replies ? quota + " 条" : ""}
+            </button>
+            {discussion && <small>{discussion}</small>}
+            {memberNames && <small>仅 {memberNames}</small>}
+            <i />
+            {running ? (
+              <button className="outline danger" onClick={() => call("cancel", r.id)}>
+                <Square />
+                停止
+              </button>
+            ) : (
+              <small className="tip">Shift + Enter 换行</small>
+            )}
+            <button className="primary send" disabled={!input.trim()} onClick={submit} title="发送 Enter">
+              <Send />
+            </button>
+          </div>
+        </div>
+      </section>
+      {members && (
+        <aside className="members">
+          <header>
+            <b>聊天成员</b>
+            <i />
+            <button title="编辑聊天" onClick={() => ui.open("rooms", r)}>
+              <Settings2 />
+            </button>
+            <button title="收起" onClick={() => panel(false)}>
+              <X />
+            </button>
+          </header>
+          <div className="memberList">
+            {chars.map((c) => {
+              const m = ui.data.profiles.find((x) => x.id === c.profile),
+                p = ui.data.providers.find((x) => x.id === m?.provider),
+                muted = r.muted.includes(c.id)
+              return (
+                <div className="member" key={c.id}>
+                  <button title="编辑角色" className="memberBio" onClick={() => ui.open("characters", c)}>
+                    <Avatar c={c} size={33} />
+                    <div className="grow">
+                      <b>{c.name}</b>
+                      <small title={p?.name + " · " + m?.model}>
+                        {!available(c)
+                          ? r.story!.cast[c.id]
+                          : muted
+                            ? "已禁言"
+                            : !p?.enabled
+                              ? "连接停用"
+                              : m?.model}
+                      </small>
+                    </div>
+                  </button>
+                  <button
+                    title={muted ? "解除禁言" : "暂时禁言"}
+                    onClick={() =>
+                      call("save", {
+                        kind: "rooms",
+                        value: {
+                          ...r,
+                          muted: muted ? r.muted.filter((x) => x !== c.id) : [...r.muted, c.id],
+                        },
+                      })
+                    }
+                  >
+                    {muted ? <VolumeX /> : <Volume2 />}
+                  </button>
+                  <button
+                    title="邀请这位成员发言"
+                    disabled={!available(c) || muted || !p?.enabled || !!running}
+                    onClick={() => send({ only: [c.id], limit: 1 })}
+                  >
+                    <MessageCirclePlus />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+          <button className="outline" onClick={() => ui.open("rooms", r)}>
+            <UsersRound />
+            管理成员
+          </button>
+          <button
+            className="outline"
+            disabled={!!running || !messages.length || active.length < 2}
+            onClick={() => send({ more: true, limit: 1 })}
+          >
+            <MessagesSquare />
+            让其他成员接话
+          </button>
+          <Postcard art={art} key={art.key} />
+          {ui.data.settings.debug && (
+            <button
+              onClick={async () => {
+                inspect(JSON.stringify(await call("debug", r.id), null, 2) || "还没有请求")
+                menu("上下文预览")
+              }}
+            >
+              <Braces />
+              上下文预览
+            </button>
+          )}
+        </aside>
+      )}
+      {popup && (
+        <Modal title={popup} close={close} save={popup === "本回合设置" ? close : undefined} label="应用">
+          {popup === "情景模拟" ? (
+            <div className="storyPanel">
+              <div className="storyIntro">
+                <Drama />
+                <div>
+                  <h3>{r.story ? "本局阵容" : "以你所在的队伍为当前场景"}</h3>
+                  <p>
+                    仅在场成员可以发言。
+                    {r.story?.gm
+                      ? "GM 推进剧情，裁定在场状态并安排发言。"
+                      : "默认本地判断。开局后可选 AI 主持。"}
+                    可随时手动纠正。
+                  </p>
+                </div>
+              </div>
+              {r.story && <Director r={r} ui={ui} busy={!!running} />}
+              {r.story ? (
+                chars.map((c) => (
+                  <label key={c.id} className="storyPerson">
+                    <Avatar c={c} size={36} />
+                    <b>{c.name}</b>
+                    {r.muted.includes(c.id) && <small>已禁言</small>}
+                    <select
+                      aria-label={c.name + "的剧情状态"}
+                      disabled={!!running}
+                      value={r.story!.cast[c.id] || "在场"}
+                      onChange={(e) => changeStory("adjust", c.id, e.target.value)}
+                    >
+                      {rolesInStory.map((role) => (
+                        <option key={role}>{role}</option>
+                      ))}
+                    </select>
+                  </label>
+                ))
+              ) : (
+                <p>
+                  点击下方按钮开启，再发送故事开场。也可以直接在群聊里说「开始情景模拟」或「我们来玩一个恐怖游戏」。
+                </p>
+              )}
+              <p>
+                例如「小岚独自去观测站」「白桦树失踪了」「小岚归队了」。集合只召回分队成员，死亡后可手动恢复在场，本地模式也支持明确叙述复活。
+              </p>
+              <p>
+                本局独立记录，不写入日常记忆。说「游戏结束」或点击结束游戏即可恢复群聊，原本的禁言仍然有效。
+              </p>
+              <button
+                className={r.story ? "outline" : "primary"}
+                disabled={!!running && !r.story}
+                onClick={() => changeStory(r.story ? "end" : "start")}
+              >
+                {r.story ? "结束游戏" : "开始情景模拟"}
+              </button>
+            </div>
+          ) : popup === "本回合设置" ? (
+            <div className="grid">
+              {r.kind === "group" && (
+                <label>
+                  本次方式
+                  <select value={discussion} onChange={(e) => mode(e.target.value)}>
+                    <option value="">日常聊天</option>
+                    <option>旁听</option>
+                    <option>独立讨论</option>
+                  </select>
+                </label>
+              )}
+              <label>
+                临时发言上限
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={quota}
+                  onChange={(e) => cap(Math.max(1, Math.min(50, Math.floor(+e.target.value))))}
+                />
+              </label>
+              {discussion && (
+                <>
+                  <label>
+                    最长秒数
+                    <input
+                      type="number"
+                      min={1}
+                      value={seconds}
+                      onChange={(e) => duration(+e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    最多请求次数
+                    <input
+                      type="number"
+                      min={1}
+                      value={requests}
+                      onChange={(e) => maxReq(+e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    最高费用（必填）
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={cost}
+                      onChange={(e) => fee(+e.target.value)}
+                    />
+                  </label>
+                  <p className="full">
+                    输入主题后发送。独立讨论先各自发言，再互相阅读。两种模式允许成员多次发言，仍受总发言数、时间、请求数及预算限制。建议至少给每人一次机会。
+                  </p>
+                </>
+              )}
+              <p className="full">只邀请选中的成员，留空交给调度器。</p>
+              <ToggleList items={options(active)} values={only} set={pick} />
+            </div>
+          ) : popup === "提到成员" ? (
+            active.map((c) => (
+              <button
+                className="line"
+                key={c.id}
+                onClick={() => {
+                  type(input + "@" + c.name + " ")
+                  close()
+                  setTimeout(() => area.current?.focus(), 50)
+                }}
+              >
+                <Avatar c={c} />
+                {c.name}
+              </button>
+            ))
+          ) : popup === "查找消息" ? (
+            <>
+              <label className="find">
+                <Search />
+                <input
+                  autoFocus
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                  placeholder="输入关键词"
+                />
+              </label>
+              {found.map((m) => (
+                <button
+                  className="result"
+                  key={m.id}
+                  onClick={() => {
+                    target(m.id)
+                    close()
+                  }}
+                >
+                  <small>
+                    {m.name} · {date(m.time)}
+                  </small>
+                  {m.text.slice(0, 130)}
+                </button>
+              ))}
+            </>
+          ) : (
+            <pre>{debug}</pre>
+          )}
+        </Modal>
+      )}
+    </>
+  )
+}

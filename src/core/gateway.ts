@@ -1,0 +1,299 @@
+import { setTimeout as delay } from "node:timers/promises"
+import type { Character, Profile, Prompt, Provider, Room, Round, Secret, Usage } from "../types"
+import { id, Store, tokens } from "./db"
+import { encode, send, RemoteError, ReasoningOnly, type Job, type Meter } from "./protocol"
+import { retryDelay } from "./limits"
+export type Context = {
+  onUsage?: (row: Usage) => void
+  addressed?: boolean
+  room?: Room
+  round?: Round
+  actor?: Character
+  signal: AbortSignal
+  deadline?: number
+  notifyWait?: (msg: string, until: number) => void
+  onAttempt?: (start: number, model?: string, recovering?: boolean) => void
+}
+export interface Vault {
+  seal: (v: string) => Promise<string>
+  open: (v: string) => Promise<string>
+  confirm: (s: string) => Promise<boolean>
+}
+export const blank: Secret = { key: "", headers: "", proxy: "" }
+function midnight(month = false) {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  if (month) d.setDate(1)
+  return d.getTime()
+}
+const sum = (rows: Usage[]) => rows.reduce((v, x) => v + x.cost, 0)
+function price(p: Provider, m: Profile, u: Meter, used: Usage[]) {
+  const input = u.input || 0,
+    output = u.output || 0,
+    cached = Math.min(input, u.cached || 0)
+  const same = used.filter((x) => x.provider === p.id),
+    inRate = m.priced ? m.priceIn : p.priceIn,
+    outRate = m.priced ? m.priceOut : p.priceOut
+  const free = Math.max(
+    0,
+    m.freeTokens - same.filter((x) => x.model === m.model).reduce((v, x) => v + x.input + x.output, 0),
+  )
+  const raw =
+    ((input - cached) * inRate +
+      cached * (m.priceCache === "" ? inRate : Number(m.priceCache)) +
+      output * outRate) /
+    1e6
+  const gross = raw * Math.max(0, 1 - free / Math.max(1, input + output))
+  const credit = Math.max(0, p.credit - same.reduce((v, x) => v + ((x as any).gross ?? x.cost), 0))
+  return { gross, cost: Math.max(0, gross - credit), unknown: !m.priced && !inRate && !outRate }
+}
+export class Gateway {
+  active = new Map<string, number>()
+  constructor(
+    public db: Store,
+    public vault: Vault,
+  ) {}
+  async secret(key: string): Promise<Secret> {
+    const raw = this.db.meta("secret:" + key)
+    if (!raw) return { ...blank }
+    try {
+      return JSON.parse(await this.vault.open(raw))
+    } catch {
+      throw Error("Windows 无法解密，请重新填写此连接的凭据")
+    }
+  }
+  reserve(m: Profile, p: Provider, c: Context, job: Job, t: Prompt) {
+    const s = this.db.settings,
+      now = Date.now(),
+      r = c.round
+    const all = this.db.usages(),
+      today = all.filter((x) => x.time >= midnight()),
+      month = all.filter((x) => x.time >= midnight(true))
+    if (r && r.requests >= (r.requestCap || s.requests)) throw Error("已达回合请求限制")
+    if (s.dayRequests && today.length >= s.dayRequests) throw Error("已达今日请求限制")
+    const input = job === "模型列表" ? 0 : tokens(JSON.stringify(encode(p, m, t, job).body))
+    const output = job === "向量" || job === "模型列表" ? 0 : m.max
+    const estimate = price(p, m, { input, output }, all)
+    if (job === "模型列表") estimate.unknown = false
+    const limit = (max: number, rows: Usage[], label: string) => {
+      if (!max || job === "模型列表") return
+      if (estimate.unknown) throw Error("已设预算，请先配置模型价格或明确标为免费")
+      if (sum(rows) >= max || sum(rows) + estimate.cost > max + 1e-12)
+        throw Error(label + "预算不足，已停止新请求")
+    }
+    limit(s.dayCost, today, "今日")
+    limit(s.monthCost, month, "本月")
+    if (r)
+      limit(
+        r.costCap || s.roundCost,
+        all.filter((x) => x.round === r.id),
+        "本回合",
+      )
+    if (c.actor)
+      limit(
+        c.actor.budget,
+        today.filter((x) => x.character === c.actor!.id),
+        "角色今日",
+      )
+    if (r) {
+      r.requests++
+      this.db.put("rounds", r)
+    }
+    const u: Usage = {
+      id: id(),
+      time: now,
+      provider: p.id,
+      connection: p.name,
+      vendor: p.vendor || p.protocol,
+      model: m.model,
+      character: c.actor?.id || "",
+      actor: c.actor?.name || "",
+      room: c.room?.id || "",
+      roomName: c.room?.name || "",
+      round: r?.id || "",
+      task: job,
+      input,
+      output,
+      cached: 0,
+      reasoning: 0,
+      ...estimate,
+      estimated: true,
+      latency: 0,
+      first: 0,
+      status: "请求中",
+    }
+    this.db.usage(u)
+    return u
+  }
+  async call(m: Profile, c: Context, job: Job, t: Prompt, delta: (s: string) => void = () => {}) {
+    const p = this.db.get("providers", m.provider)
+    const sealed = this.db.meta("secret:" + m.provider)
+    if (!p?.enabled) throw Error("连接已禁用或不存在")
+    c.signal.throwIfAborted()
+    if (
+      m.confirm &&
+      job !== "模型列表" &&
+      !(await this.vault.confirm(p.name + " / " + m.model + " · " + job))
+    )
+      throw Error("已放弃本次高费用调用")
+    const secret = await this.secret(p.id)
+    const active = () => this.active.get(p.id) || 0
+    while (active() >= p.parallel) await delay(35, undefined, { signal: c.signal })
+    c.signal.throwIfAborted()
+    this.active.set(p.id, active() + 1)
+    try {
+      const canSwitch =
+        job === "聊天" &&
+        c.actor?.flashFallback &&
+        p.protocol === "vertex" &&
+        m.model.trim() === "gemini-helium"
+      let flash = false,
+        throttled = 0
+      let recovering = false
+      let waitMs = 0,
+        notice = ""
+      for (let i = 0; ; i++) {
+        if (flash) {
+          m = {
+            ...m,
+            model: "gemini-3.8-flash",
+            priced: false,
+            freeTokens: 0,
+            priceCache: "",
+            priceIn: 0,
+            priceOut: 0,
+          }
+          if (m.confirm && !(await this.vault.confirm(p.name + " / " + m.model + " · 临时回复")))
+            throw Error("已放弃临时调用 Flash")
+        } else if (i) {
+          const ms = waitMs || Math.min(5000, 300 * 2 ** i)
+          if (job === "聊天")
+            c.notifyWait?.(notice || "重试（" + i + "/" + p.retries + "）", Date.now() + ms)
+          await delay(ms, undefined, { signal: c.signal })
+          waitMs = 0
+          notice = ""
+        }
+        c.signal.throwIfAborted()
+        if (
+          this.db.meta("secret:" + p.id) !== sealed ||
+          this.db.get("providers", p.id)?.url !== p.url ||
+          !this.db.get("providers", p.id)?.enabled
+        )
+          throw Error("连接配置已变更，请重试")
+        const row = this.reserve(m, p, c, job, t),
+          meter: Meter = {},
+          timeout = AbortSignal.timeout(Math.max(1, p.timeout * 1000))
+        const signal = AbortSignal.any([c.signal, timeout])
+        let text = ""
+        try {
+          if (job === "聊天") c.onAttempt?.(row.time, canSwitch ? m.model : undefined, recovering)
+          const answer = await send(
+            p,
+            m,
+            secret,
+            t,
+            job,
+            signal,
+            (s) => {
+              if (!text) row.first = Date.now() - row.time
+              text += s
+              delta(s)
+            },
+            meter,
+          )
+          signal.throwIfAborted()
+          row.status = "成功"
+          return answer
+        } catch (e) {
+          const reason = c.signal.aborted ? "已取消" : timeout.aborted ? "请求超时" : (e as Error).message
+          row.status = reason
+          if (job === "质量检测" || job === "主持") throw Error(reason)
+          if (recovering) throw Error("补答失败 · " + reason)
+          if (
+            e instanceof ReasoningOnly &&
+            job === "聊天" &&
+            c.addressed &&
+            !text &&
+            !signal.aborted &&
+            m.model === "Qwen/Qwen3.8-27B" &&
+            p.protocol === "chat" &&
+            new URL(p.url).hostname === "api.siliconflow.cn" &&
+            (!c.round || c.round.requests < (c.round.requestCap || this.db.settings.requests)) &&
+            Date.now() + 1000 < (c.deadline ?? Infinity)
+          ) {
+            recovering = true
+            notice = "仅收到推理，正在准备补答"
+            waitMs = 500
+            row.status = reason + "，临时关闭思考补答一次"
+            m = {
+              ...m,
+              reason: "",
+              caps: [...m.caps, "extra"],
+              extra: JSON.stringify({
+                ...(m.caps.includes("extra") ? JSON.parse(m.extra || "{}") : {}),
+                enable_thinking: false,
+              }),
+            }
+            continue
+          }
+          if (flash) throw Error("3.8 Flash 临时回复失败 · " + reason)
+          if (e instanceof RemoteError && e.limit) {
+            const eligible429 =
+              canSwitch && e.limit.status === 429 && (e.limit.retry || e.limit.kind === "unknown")
+            if (eligible429 && !text && !signal.aborted) {
+              throttled++
+              if (throttled === 3 && i === 2) {
+                if (c.round && c.round.requests >= (c.round.requestCap || this.db.settings.requests))
+                  throw Error(reason + "，本轮请求次数已用尽")
+                flash = true
+                row.status = reason + "，本次改用 3.8 Flash"
+                continue
+              }
+            }
+            if (c.signal.aborted || timeout.aborted || text || (!e.limit.retry && !eligible429) || i >= 2)
+              throw Error(reason + (i >= 2 && e.limit.retry ? "，已重试两次" : ""))
+            if (c.round && c.round.requests >= (c.round.requestCap || this.db.settings.requests))
+              throw Error(reason + "，本轮请求次数已用尽")
+            waitMs = retryDelay(e.limit, i)
+            const seconds = Math.ceil(waitMs / 1000)
+            if (waitMs > 60000 || Date.now() + waitMs >= (c.deadline ?? Infinity))
+              throw Error(reason + "，建议 " + seconds + " 秒后再试")
+            const suffix = seconds + " 秒后重试（" + (i + 1) + "/2）"
+            notice =
+              (e.limit.kind === "unknown" ? "限流原因未明" : e.limit.label) + " · 重试（" + (i + 1) + "/2）"
+            row.status = reason + "，" + suffix
+            continue
+          }
+          if (
+            c.signal.aborted ||
+            text ||
+            i >= p.retries ||
+            !(timeout.aborted || (e instanceof RemoteError && e.retry))
+          )
+            throw Error(reason)
+        } finally {
+          row.latency = Date.now() - row.time
+          row.estimated = job !== "模型列表" && (meter.input == null || meter.output == null)
+          row.input = meter.input ?? row.input
+          row.output = meter.output ?? tokens(text)
+          row.reasoning = meter.reasoning || 0
+          row.cached = meter.cached || 0
+          if (job !== "模型列表")
+            Object.assign(
+              row,
+              price(
+                p,
+                m,
+                row,
+                this.db.usages().filter((x) => x.id !== row.id && x.time <= row.time),
+              ),
+            )
+          this.db.usage(row)
+          c.onUsage?.(row)
+        }
+      }
+    } finally {
+      this.active.set(p.id, active() - 1)
+    }
+  }
+}

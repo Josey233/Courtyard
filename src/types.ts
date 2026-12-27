@@ -1,0 +1,263 @@
+export const protocols = {
+  chat: "OpenAI Chat Completions",
+  responses: "OpenAI Responses",
+  gemini: "Google Gemini",
+  vertex: "Google Vertex AI",
+  claude: "Anthropic Messages",
+  compatible: "OpenAI Compatible",
+}
+export type Protocol = keyof typeof protocols
+export const providerDefaults = {
+  name: "",
+  vendor: "",
+  vertexMode: "account",
+  project: "",
+  location: "global",
+  protocol: "chat" as Protocol,
+  url: "",
+  auth: "auto",
+  enabled: true,
+  timeout: 90,
+  retries: 0,
+  parallel: 2,
+  models: [] as string[],
+  model: "",
+  priceIn: 0,
+  priceOut: 0,
+  credit: 0,
+  note: "",
+  status: "未测试",
+  secured: false,
+}
+export type Provider = typeof providerDefaults & { id: string }
+export type Secret = { account?: string; key: string; headers: string; proxy: string }
+export const profileDefaults = {
+  name: "",
+  provider: "",
+  model: "",
+  context: 32768,
+  max: 1024,
+  stream: true,
+  temperature: "",
+  topP: "",
+  reason: "",
+  extra: "",
+  caps: ["max", "temperature", "topP"],
+  priceIn: 0,
+  priceOut: 0,
+  priceCache: "",
+  confirm: false,
+  priced: false,
+  freeTokens: 0,
+}
+export type Profile = typeof profileDefaults & { id: string }
+export const charDefaults = {
+  isolatedPrivate: false,
+  flashFallback: false,
+  name: "",
+  nick: "",
+  aliases: "",
+  avatar: "",
+  portrait: "",
+  bio: "",
+  background: "",
+  address: "",
+  others: "",
+  persona: "",
+  look: "",
+  personality: "",
+  style: "",
+  preference: "",
+  emotion: "",
+  interests: "",
+  bond: "",
+  relations: "",
+  rules: "",
+  examples: "",
+  profile: "",
+  active: 55,
+  interrupt: 35,
+  tease: 25,
+  add: true,
+  debate: true,
+  silent: true,
+  priority: 80,
+  length: "自然",
+  budget: 0,
+  override: {} as Partial<Profile>,
+  input: 0,
+}
+export type Character = typeof charDefaults & { id: string }
+export const rolesInStory = ["在场", "分头行动", "失踪", "死亡"] as const
+export type Presence = (typeof rolesInStory)[number]
+export type Story = {
+  gm?: { profile: string; provider: string; url: string; model: string; direction: string }
+  id: string
+  cast: Record<string, Presence>
+  initial: Record<string, Presence>
+}
+export type Room = {
+  story?: Story
+  id: string
+  name: string
+  kind: "group" | "private"
+  members: string[]
+  mural?: string
+  muted: string[]
+  updated: number
+}
+export type Message = {
+  hosted?: boolean
+  ruling?: Record<string, Presence>
+  recap?: string
+  story?: string
+  audience?: string[]
+  excluded?: boolean
+  corrections?: Record<string, Presence>
+  firstMs?: number
+  model?: string
+  id: string
+  room: string
+  round: string
+  author: string
+  name: string
+  text: string
+  time: number
+  reply?: string
+  state: "done" | "partial" | "writing"
+  attachments?: { kind: string; path: string }[]
+}
+export const defaults = {
+  mode: "自然",
+  replies: 3,
+  each: 1,
+  consecutive: false,
+  requests: 7,
+  seconds: 180,
+  roundCost: 0,
+  dayCost: 0,
+  monthCost: 0,
+  dayRequests: 0,
+  contextMode: "日常",
+  input: 16384,
+  recent: 8192,
+  summary: 2048,
+  memory: 2048,
+  recall: 10,
+  judge: "",
+  extract: "",
+  digest: "",
+  embed: "",
+  every: 10,
+  minutes: 30,
+  onEnd: true,
+  autoMemory: true,
+  theme: "浅色",
+  scene: "picnic",
+  wallpaper: true,
+  auto: false,
+  tray: false,
+  minTray: false,
+  backup: true,
+  debug: false,
+}
+export type Settings = typeof defaults
+export const memoryDefaults = {
+  text: "",
+  kind: "用户偏好",
+  scope: "room",
+  room: "",
+  owner: "",
+  source: "",
+  people: [] as string[],
+  importance: 70,
+  confidence: 95,
+  valid: true,
+  pinned: false,
+  truth: "用户陈述",
+  slot: "",
+  auto: false,
+}
+export type Memory = typeof memoryDefaults & { id: string; created: number; updated: number }
+export type Usage = {
+  id: string
+  time: number
+  provider: string
+  vendor: string
+  connection: string
+  model: string
+  character: string
+  actor: string
+  room: string
+  roomName: string
+  round: string
+  task: string
+  input: number
+  output: number
+  cached: number
+  reasoning: number
+  cost: number
+  estimated: boolean
+  unknown: boolean
+  latency: number
+  first: number
+  status: string
+}
+export type Round = {
+  id: string
+  room: string
+  start: number
+  end: number
+  state: string
+  limit: number
+  requestCap?: number
+  costCap?: number
+  mode?: string
+  left: number
+  requests: number
+  spoken: string[]
+  errors: string[]
+}
+export type Line = { role: "assistant" | "user"; content: string }
+export type Prompt = { system: string; history: Line[] }
+export type Records = {
+  providers: Provider
+  profiles: Profile
+  characters: Character
+  rooms: Room
+  memories: Memory
+  versions: Character & { cid: string; time: number }
+  rounds: Round
+}
+export type Entities = keyof Records
+export type WaitClock = { kind: "retry" | "first"; at: number }
+export type Snapshot = {
+  clocks: Record<string, WaitClock | undefined>
+  settings: Settings
+  providers: Provider[]
+  profiles: Profile[]
+  characters: Character[]
+  rooms: Room[]
+  running: Record<string, string>
+  path: string
+  ready: boolean
+  error: string
+  version: string
+}
+export const parameters = {
+  temperature: "Temperature",
+  topP: "Top P",
+  reason: "推理强度",
+  max: "输出上限",
+  newMax: "max_completion_tokens",
+  usage: "流式用量",
+  extra: "扩展参数",
+}
+export function bind(c: Character, m: Profile): Profile {
+  const overrides = Object.fromEntries(
+    Object.entries(c.override || {}).filter(
+      ([k, v]) => [...Object.keys(parameters), "context"].includes(k) && v !== "" && v != null,
+    ),
+  )
+  return { ...m, ...overrides }
+}

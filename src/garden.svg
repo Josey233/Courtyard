@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 480 540" width="480" height="540">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f7f5e8"/><stop offset=".61" stop-color="#e4f0e7"/><stop offset="1" stop-color="#add0c2"/></linearGradient>
+<linearGradient id="fade" x2="0" y2="1"><stop stop-color="#87b9a7"/><stop offset="1" stop-color="#d6e9dc"/></linearGradient>
+<linearGradient id="near" x2="0" y2="1"><stop stop-color="#397669"/><stop offset="1" stop-color="#9dc5b6"/></linearGradient>
+<g id="trees"><path fill="currentColor" d="M0 0l5-17 -3 2 6-14 6 14 -3-2 5 17zm13 0 7-22 -3 2 7-20 6 19-2-2 6 23zm17 0 7-19 -1 1 6-16 5 15-2-1 6 20z"/></g>
+<g id="leaves" fill="currentColor"><path d="M0 0Q13-12 40-6Q23 2 0 0M3 0Q16 1 31 14Q10 10 3 0M0 0Q4 14 1 29Q-6 12 0 0M0 0Q-5 6-25 8Q-10-3 0 0M0 0Q-8-4-12-17Q-3-13 0 0"/></g>
+<g id="bird"><path d="M0 0q7 0 12 6Q19-1 28-1Q17 2 12 9Q7 3 0 0" fill="#43695e"/></g>
+<g id="pavilion">
+<path fill="#f8f3dc" d="M56 282h128v79H56z"/>
+<path fill="#385e53" d="M52 282h8v79h-8zM180 282h8v79h-8zM89 287h7v74h-7zM144 287h7v74h-7zM49 284h141v9H49zM42 361h157v7H42zM30 368h182v6H30z"/>
+<path fill="#d1a26a" d="M62 287h116v3H62zM69 300h9v16h-9zM162 300h9v16h-9z"/>
+<path fill="#2d544b" d="M119 219h3v14Q159 278 219 261Q207 275 187 282H50Q30 276 15 259Q79 277 119 232z"/>
+<path fill="none" stroke="#689484" stroke-width="2" d="M21 264Q76 291 120 234Q156 284 216 264M120 235Q95 270 72 279M120 235Q148 270 170 279M120 235L120 280"/>
+<path fill="#b8cabb" d="M62 294h25v66H62zM153 294h25v66h-25zM98 294h44v66H98z"/>
+<path fill="none" stroke="#648478" stroke-width="2" d="M61 344h118M61 349h118M71 350v11M82 350v11M107 350v11M118 350v11M130 350v11M162 350v11M174 350v11"/>
+<path fill="#dc8c4d" d="M34 285q0-9 7-9t7 9v8q0 8-7 8t-7-8zM191 285q0-9 7-9t7 9v8q0 8-7 8t-7-8z"/>
+<path stroke="#ac7646" d="M41 300v9M198 300v9"/>
+</g>
+</defs>
+<path fill="url(#sky)" d="M0 0h480v540H0z"/>
+<circle cx="321" cy="182" r="56" fill="#eac385"/>
+<path fill="#f8f6e9" opacity=".68" d="M161 190q37-4 60-1l121 2-95 4zm145 20 115-5 59 9-183-1z"/>
+<use xlink:href="#bird" transform="translate(195 155) scale(.8)"/><use xlink:href="#bird" transform="translate(225 140) scale(.45)"/><use xlink:href="#bird" transform="translate(178 172) scale(.35)"/>
+<path fill="url(#fade)" opacity=".65" d="M0 204Q38 185 90 222L154 241Q178 218 200 216L227 201L258 214L297 222Q337 256 363 239Q440 209 480 177V364H0Z"/>
+<path fill="url(#fade)" d="M0 240L90 259L170 269Q232 249 275 257Q340 230 355 230L394 210Q434 168 480 155V350H0Z"/>
+<path fill="url(#near)" d="M190 341Q273 311 293 286L331 278Q395 222 480 236V357Z"/>
+<g color="#659487"><use xlink:href="#trees" x="374" y="261"/><use xlink:href="#trees" x="403" y="249"/><use xlink:href="#trees" x="442" y="243"/></g>
+<path fill="#74a898" d="M480 260Q434 245 389 284Q355 307 332 316L268 341L480 352Z"/>
+<path fill="#badacd" d="M0 346H480V540H0Z"/>
+<path fill="#f8f8e8" opacity=".6" d="M197 346h244l-129 4 92 4-221 4zM290 384h115l-73 3zM159 431h120l-52 3zm109 26h162l-91 4z"/>
+<path fill="#48796a" d="M480 302Q409 309 359 338L311 349L480 351Z"/>
+<g color="#3c7667"><use xlink:href="#trees" x="355" y="342"/><use xlink:href="#trees" x="379" y="333"/><use xlink:href="#trees" x="419" y="328"/><use xlink:href="#trees" x="438" y="318"/></g>
+<use xlink:href="#pavilion" transform="translate(0 749) scale(1 -1)" opacity=".12"/>
+<use xlink:href="#pavilion"/>
+<path fill="#497c6e" d="M0 250Q24 254 39 318L98 373L232 375L251 386L0 388Z"/>
+<path fill="#245a4e" d="M0 223Q41 270 36 351Q171 384 198 394L0 399Z"/>
+<path fill="#367665" d="M0 412Q53 387 146 436L249 495Q355 489 480 415V540H0Z"/>
+<g color="#245a4e"><use xlink:href="#leaves" x="410" y="457"/><use xlink:href="#leaves" x="442" y="432"/><use xlink:href="#leaves" x="380" y="480"/><use xlink:href="#leaves" x="476" y="408"/></g>
+<path fill="#184c41" d="M0 432Q69 421 163 486Q267 531 363 480L480 444V540H0Z"/>
+<g transform="translate(456 -25) rotate(35)" color="#296756">
+<path d="M0 0Q0 93 111 199M21 77Q-3 121-4 160M-10 6Q-43 60-61 71M25 82Q60 119 130 122" fill="none" stroke="currentColor" stroke-width="4"/>
+<use xlink:href="#leaves" x="-54" y="67"/><use xlink:href="#leaves" x="-23" y="40"/><use xlink:href="#leaves" x="16" y="59"/><use xlink:href="#leaves" x="36" y="104"/><use xlink:href="#leaves" x="2" y="130"/><use xlink:href="#leaves" x="-6" y="165"/><use xlink:href="#leaves" x="84" y="173"/><use xlink:href="#leaves" x="112" y="194"/><use xlink:href="#leaves" x="76" y="111"/></g>
+</svg>

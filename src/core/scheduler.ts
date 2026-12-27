@@ -1,0 +1,530 @@
+import { gmRequest, parsePlan } from "./gm"
+import { bind, type Character, type Message, type Room, type Round, type WaitClock } from "../types"
+import { id, Store, terms } from "./db"
+import { MemoryEngine } from "./memory"
+import { Gateway, type Context } from "./gateway"
+import { context } from "./context"
+import { encode } from "./protocol"
+import {
+  castFor,
+  closesStory,
+  controlStory,
+  inStory,
+  opensStory,
+  present,
+  recordStory,
+  replay,
+  witnesses,
+} from "./story"
+type Action = {
+  text?: string
+  reply?: string
+  only?: string[]
+  limit?: number
+  redo?: string
+  more?: boolean
+  discussion?: "旁听" | "独立讨论"
+  seconds?: number
+  requests?: number
+  cost?: number
+}
+type Live = { round: Round; control: AbortController; current?: Message; who: string; clock?: WaitClock }
+function aliases(c: Character) {
+  return [c.name, c.nick, ...c.aliases.split(/[,，、\s]+/)].filter(Boolean)
+}
+function named(c: Character, text: string) {
+  return aliases(c).some((n) => text.includes("@" + n) || text.includes("＠" + n))
+}
+// A character mentioned in the story is not necessarily being addressed.
+function addressees(members: Character[], text: string) {
+  const names = members
+    .flatMap((c) => aliases(c).map((name) => ({ name, c })))
+    .filter((x) => x.name)
+    .sort((a, b) => b.name.length - a.name.length)
+  const ids = new Set<string>()
+  const source = text.replace(/「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) =>
+    " ".repeat(s.length),
+  )
+  const start = /(?:[\s，,。！？!?、；;：:]|请|让|叫|轮到)$/u
+  const command =
+    /^\s*[,，:：、]?\s*(?:你|请|快|先|来|走(?!了)|跟(?:着|上|我)|别|去(?!了)|上前|退|留|站|看(?!见|到)|帮|回答|回复|说说|负责|听我|怎么想|觉得呢|在吗|[?？!！]|$)/u
+  for (let i = 0; i < source.length; i++) {
+    const at = source[i] === "@" || source[i] === "＠"
+    if (!at && i && !start.test(source.slice(Math.max(0, i - 2), i))) continue
+    const pos = i + Number(at)
+    const found = names.find((x) => source.startsWith(x.name, pos))
+    if (!found) continue
+    let end = pos + found.name.length
+    const group = [found.c.id]
+    while (!at) {
+      const sep = source.slice(end).match(/^\s*(?:、|和|与|还有)\s*/u)
+      if (!sep) break
+      const next = names.find((x) => source.startsWith(x.name, end + sep[0].length))
+      if (!next) break
+      group.push(next.c.id)
+      end += sep[0].length + next.name.length
+    }
+    if (at || command.test(source.slice(end))) group.forEach((id) => ids.add(id))
+    i = end - 1
+  }
+  return [...ids]
+}
+function score(c: Character, text: string, latest: string, recent: Message[], quoted?: string) {
+  const last = recent.at(-1),
+    words = terms(c.interests + " " + c.personality + " " + c.bio).split(" ")
+  const topic = words.filter((w) => w.length >= 2 && (text + latest).toLowerCase().includes(w)).length
+  const referred = aliases(c).some((n) => text.includes(n))
+  const count = recent.filter((x) => x.author === c.id).length
+  const direct = named(c, text),
+    called = named(c, latest)
+  const relevance =
+    (direct ? 300 + c.priority : referred ? 85 : 0) +
+    (called ? 160 : 0) +
+    (quoted === c.id ? 140 : 0) +
+    Math.min(75, topic * 19)
+  return {
+    c,
+    direct,
+    called,
+    relevance,
+    rank: relevance + c.active * 0.6 + (last?.author === c.id ? 19 : 0) - count * 8 + Math.random() * 20,
+  }
+}
+const silent = "[[SILENT]]"
+function visible(text: string, others: string[]) {
+  const s = text.trimStart()
+  if (!s || silent.startsWith(s) || s.startsWith(silent)) return ""
+  let value = text.split(silent)[0]
+  for (const name of ["用户", ...others])
+    for (const colon of ["：", ":"]) {
+      if (value.trimStart().startsWith(name + colon)) return ""
+      value = value.split("\n" + name + colon)[0]
+    }
+  return value.replace(/\[{1,2}(?:S(?:I(?:L(?:E(?:N(?:T\]?)?)?)?)?)?)?$/, "")
+}
+export class Scheduler {
+  live = new Map<string, Live>()
+  memory: MemoryEngine
+  debug = new Map<string, unknown>()
+  constructor(
+    public db: Store,
+    public api: Gateway,
+    public change: (room: string) => void = () => {},
+  ) {
+    this.memory = new MemoryEngine(db, api)
+  }
+  stop(room?: string, reason = "已中断") {
+    for (const [key, l] of this.live)
+      if (!room || room === key) {
+        l.control.abort()
+        if (l.current?.text) this.db.write({ ...l.current, state: "partial" })
+        this.finish(l, reason)
+      }
+  }
+  finish(l: Live, state: string) {
+    if (this.live.get(l.round.room) !== l) return
+    l.round.state = state
+    l.round.end = Date.now()
+    this.db.put("rounds", l.round)
+    this.live.delete(l.round.room)
+    this.change(l.round.room)
+  }
+  async run(key: string, action: Action) {
+    const room = this.db.get("rooms", key),
+      s = this.db.settings
+    if (!room) throw Error("找不到聊天")
+    const redo = action.redo ? this.db.message(action.redo) : null
+    if (action.redo && (!redo?.author || redo.ruling || redo.room !== key))
+      throw Error("无法重新生成此消息")
+    if (redo && (!inStory(room, redo) || redo.excluded)) throw Error("不能重新生成其他场景或剧情外的消息")
+    if (action.reply && this.db.message(action.reply)?.room !== key) throw Error("引用不属于当前聊天")
+    this.stop(key)
+    const limit = redo ? 1 : Math.max(1, Math.min(Math.floor(action.limit || s.replies), 50))
+    const mode = action.discussion
+    const requestCap = mode ? Math.min(s.requests, Math.max(1, action.requests || s.requests)) : s.requests
+    const costCap = mode ? Math.min(s.roundCost || Infinity, action.cost || s.roundCost || 0) : s.roundCost
+    const round: Round = {
+      mode,
+      requestCap,
+      costCap,
+      id: id(),
+      room: key,
+      state: "进行中",
+      start: Date.now(),
+      end: 0,
+      spoken: [],
+      limit,
+      left: limit,
+      requests: 0,
+      errors: [],
+    }
+    const l: Live = { round, control: new AbortController(), who: "选择发言者" }
+    const signal = l.control.signal
+    this.live.set(key, l)
+    const durationMs =
+      (mode ? Math.max(1, Math.min(action.seconds || s.seconds, s.seconds)) : s.seconds) * 1000
+    const timer = setTimeout(() => {
+      if (this.live.get(key) === l) this.stop(key, "回合超时")
+    }, durationMs)
+    const check = () => {
+      signal.throwIfAborted()
+      if (this.live.get(key) !== l) throw Error("回合已更换")
+    }
+    const ctx: Context = { room, round, signal, deadline: round.start + durationMs }
+    try {
+      let text = action.text?.trim() || ""
+      if (mode && (!text || !Number.isFinite(costCap) || costCap <= 0 || room.kind !== "group"))
+        throw Error("讨论需要群聊、主题和正数费用上限")
+      if (room.kind === "group" && !room.story && opensStory(text)) controlStory(this.db, room, "start")
+      const ending = !!room.story && closesStory(text)
+      const previous = this.db
+        .history(key, 60)
+        .filter((x) => x.state === "done" && !x.excluded && inStory(room, x))
+        .slice(-12)
+      let last = previous.at(-1)
+      const trigger: Message | undefined = text
+        ? {
+            hosted: !!room.story?.gm && !ending && !mode && requestCap > 1,
+            story: room.story?.id,
+            id: id(),
+            room: key,
+            round: round.id,
+            author: "",
+            name: "我",
+            text,
+            time: Date.now(),
+            reply: action.reply,
+            state: "done",
+          }
+        : undefined
+      if (trigger) {
+        recordStory(this.db, room, trigger)
+        this.db.transaction(() => {
+          this.db.write(trigger)
+          if (ending) controlStory(this.db, room, "end")
+          else if (room.story) this.db.put("rooms", room)
+        })
+        if (ending || (room.story && /^(?:开始情景模拟|开启情景模拟|\/scene|\/rp)[！。!]*$/i.test(text))) {
+          this.finish(l, "已结束")
+          return round
+        }
+      }
+      if (!text) text = last?.text || ""
+      const quoted = action.reply ? this.db.message(action.reply)?.author : ""
+      room.updated = Date.now()
+      this.db.put("rooms", room)
+      this.db.put("rounds", round)
+      this.change(key)
+      let members = castFor(this.db, room)
+      if (room.story && !trigger && !last && !redo) {
+        this.finish(l, "已结束")
+        return round
+      }
+      let only = redo ? [redo.author] : action.only?.length ? action.only : null
+      const addressed = trigger && !mode && room.kind === "group" ? addressees(members, text) : []
+      const autoDirected = !only && addressed.length > 0
+      if (
+        !only &&
+        !mode &&
+        trigger &&
+        /只有|只让|仅让|单独|独自|只要|仅限|只请|(?:只|仅)\s*[@＠]|其他人.*(?:别|不要|沉默)|一个人回|只.*(?:发言|回答|回复)/.test(
+          text,
+        )
+      ) {
+        let targets = members.filter((c) => addressed.includes(c.id))
+        if (!targets.length) targets = members.filter((c) => aliases(c).some((n) => text.includes(n)))
+        if (targets.length) only = targets.map((c) => c.id)
+        else if (quoted) only = [quoted]
+      }
+      // Preserve explicit @ hand-offs after a single @ question, never random fill-ins.
+      let relay =
+        !only && addressed.length === 1 && members.some((c) => c.id === addressed[0] && named(c, text))
+      if (autoDirected) only = addressed
+      let planned = false
+      if (trigger?.hosted && room.story?.gm) {
+        l.who = "GM · 裁定剧情"
+        l.clock = { kind: "first", at: Date.now() }
+        this.change(key)
+        let plan: ReturnType<typeof parsePlan> | undefined
+        try {
+          const { model, prompt } = gmRequest(this.db, room, members, only)
+          const raw = await this.api.call(
+            model,
+            { ...ctx, signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]) },
+            "主持",
+            prompt,
+          )
+          check()
+          plan = parsePlan(raw, room, members, trigger)
+        } catch {
+          check()
+          round.errors.push("GM 未返回有效裁定，本轮改用本地判断。请检查主持模型或连接")
+          trigger.hosted = false
+          recordStory(this.db, room, trigger, members)
+          this.db.transaction(() => {
+            this.db.write(trigger)
+            this.db.put("rooms", room)
+          })
+        }
+        l.clock = undefined
+        if (plan) {
+          planned = true
+          relay = false
+          const { speakers, ...facts } = plan
+          const narration: Message = {
+            ...facts,
+            id: id(),
+            room: key,
+            round: round.id,
+            story: room.story.id,
+            author: "gm",
+            name: "游戏主持",
+            state: "done",
+            time: Date.now(),
+          }
+          recordStory(this.db, room, narration, members)
+          this.db.transaction(() => {
+            this.db.write(narration)
+            this.db.put("rooms", room)
+          })
+          only = only || speakers
+          this.change(key)
+        }
+      } else if (trigger && room.story?.gm && !mode) round.errors.push("请求上限不足，本轮使用本地判断")
+      if (only && room.story) {
+        for (const c of members.filter((c) => only!.includes(c.id) && !present(room, c.id)))
+          round.errors.push(c.name + " · " + room.story.cast[c.id] + "，不在当前场景")
+      }
+      members = members
+        .filter(
+          (c) =>
+            present(room, c.id) &&
+            !room.muted.includes(c.id) &&
+            (!only || relay || only.includes(c.id)) &&
+            (!action.more || last?.author !== c.id),
+        )
+        .filter((c) => {
+          const m = this.db.get("profiles", c.profile)
+          if (!m || !this.db.get("providers", m.provider)?.enabled) {
+            round.errors.push(c.name + " 的连接不可用")
+            return false
+          }
+          return true
+        })
+      if (!members.length && !round.errors.length && !planned)
+        round.errors.push(
+          room.story
+            ? "暂无在场成员可发言，可继续叙述或调整在场状态"
+            : "没有可用成员，请检查禁言、连接和角色绑定",
+        )
+      if (mode && members.length < 2) throw Error("讨论需要至少两位可用成员")
+      const tried = new Map<string, number>()
+      let replyTo = trigger?.id || redo?.reply || last?.id
+      while (round.left > 0 && round.requests < requestCap) {
+        check()
+        const latest = round.spoken.length ? last?.text || "" : ""
+        const independent = mode === "独立讨论" && members.some((x) => !tried.has(x.id))
+        const candidates = members
+          .filter((c) => present(room, c.id))
+          .filter((c) => !relay || (tried.size === 0 ? addressed.includes(c.id) : named(c, latest)))
+          .filter(
+            (c) =>
+              (tried.get(c.id) || 0) <
+                (planned || independent || (autoDirected && !relay) ? 1 : mode ? limit : s.each) &&
+              (s.consecutive || round.spoken.at(-1) !== c.id),
+          )
+          .map((c) => score(c, text, latest, previous, quoted))
+          .sort((a, b) =>
+            planned
+              ? only!.indexOf(a.c.id) - only!.indexOf(b.c.id)
+              : autoDirected && !relay
+                ? addressed.indexOf(a.c.id) - addressed.indexOf(b.c.id)
+                : b.rank - a.rank,
+          )
+        if (!candidates.length) break
+        const first = !round.spoken.length
+        let pick = candidates[0]
+        let join = !!mode || first || pick.direct || pick.called || !!only || pick.relevance >= 55
+        const judge = this.db.get("profiles", s.judge)
+        if (
+          !mode &&
+          !room.story?.gm &&
+          s.mode !== "经济" &&
+          judge &&
+          round.requests + 1 < requestCap &&
+          !only &&
+          !pick.direct &&
+          !pick.called &&
+          (candidates.length > 1 || !first)
+        ) {
+          try {
+            const answer = await this.api.call({ ...judge, stream: false }, ctx, "调度", {
+              system:
+                "选下一位有必要发言的成员。只返回列表中的整数序号，从 1 开始，无需补充则返回 0。禁止代答。",
+              history: [
+                {
+                  role: "user",
+                  content: JSON.stringify({
+                    候选: candidates.map((x) => x.c.name),
+                    发言: [text.slice(-1000), latest.slice(-1000)],
+                  }),
+                },
+              ],
+            })
+            check()
+            const n = Number(answer.trim())
+            if (candidates[n - 1]) {
+              pick = candidates[n - 1]
+              join = true
+            } else if (!first && n === 0) break
+          } catch (e) {
+            check()
+            round.errors.push("调度：" + (e as Error).message)
+          }
+        }
+        const c = pick.c
+        if (!join) {
+          const chance =
+            c.add || c.debate
+              ? ((s.mode === "高自主" ? 0.9 : s.mode === "经济" ? 0 : 0.5) * (c.active + c.interrupt)) / 150
+              : 0
+          if (Math.random() >= chance) break
+        }
+        tried.set(c.id, (tried.get(c.id) || 0) + 1)
+        const profile = this.db.get("profiles", c.profile)!
+        const m = bind(c, profile),
+          who = {
+            ...ctx,
+            actor: c,
+            addressed: planned || addressed.includes(c.id) || only?.length === 1,
+            onAttempt: (start: number, model?: string, recovering?: boolean) => {
+              if (this.live.get(key) !== l) return
+              draft.model = model
+              l.clock = { kind: "first", at: start }
+              l.who =
+                c.name +
+                (recovering
+                  ? " · 原模型补答中"
+                  : model === "gemini-3.8-flash"
+                    ? " · Helium 限流，临时使用 3.8 Flash"
+                    : "")
+              this.change(key)
+            },
+            notifyWait: (message: string, until: number) => {
+              if (this.live.get(key) !== l) return
+              l.who = c.name + " · " + message
+              l.clock = { kind: "retry", at: until }
+              this.change(key)
+            },
+          }
+        l.who = c.name
+        this.change(key)
+        const draft: Message = {
+          hosted: redo?.hosted ?? (planned || (!trigger && !!room.story?.gm)),
+          story: room.story?.id,
+          audience: room.story ? witnesses(room) : undefined,
+          id: id(),
+          room: key,
+          round: round.id,
+          author: c.id,
+          name: c.name,
+          text: "",
+          time: Date.now(),
+          reply: independent ? trigger?.id : replyTo,
+          state: "writing",
+        }
+        let buffer = ""
+        const others = room.members
+          .filter((x) => x !== c.id)
+          .map((k) => this.db.get("characters", k)?.name || "")
+          .filter(Boolean)
+        try {
+          const detail = await context(this.db, this.memory, who, m, redo?.id, independent)
+          check()
+          if (s.debug)
+            this.debug.set(key, {
+              角色: c.name,
+              ...detail,
+              实际请求: encode(this.db.get("providers", m.provider)!, m, detail.prompt, "聊天").body,
+            })
+          const answer = await this.api.call(m, who, "聊天", detail.prompt, (chunk) => {
+            check()
+            buffer += chunk
+            const content = visible(buffer, others)
+            if (content.trim() && l.clock?.kind === "first") {
+              draft.firstMs = Math.max(0, Date.now() - l.clock.at)
+              l.clock = undefined
+              l.who = c.name + " · 正在输入"
+              if (redo) this.change(key)
+            }
+            if (content && !redo) {
+              draft.text = content
+              l.current = draft
+              this.db.write(draft)
+              this.change(key)
+            }
+          })
+          check()
+          const final = visible(answer, others).trim()
+          if (final) {
+            const message = { ...draft, text: final, state: "done" as const }
+            if (redo) {
+              message.id = redo.id
+              message.reply = redo.reply
+              message.time = redo.time
+              this.db.set("summary:" + key, null)
+              for (const x of this.db.all("memories").filter((x) => x.auto && x.source === redo.id))
+                this.db.put("memories", { ...x, valid: false, updated: Date.now() })
+            }
+            if (room.story) {
+              this.db.transaction(() => {
+                if (redo) {
+                  message.corrections = redo.corrections
+                  this.db.write(message)
+                  replay(this.db, room)
+                } else {
+                  recordStory(this.db, room, message)
+                  this.db.write(message)
+                  this.db.put("rooms", room)
+                }
+              })
+              last = message
+            } else last = this.db.write(message)
+            previous.push(last)
+            replyTo = last.id
+            round.spoken.push(c.id)
+            round.left--
+            this.db.put("rounds", round)
+          } else {
+            if (l.current) this.db.db.prepare("delete from messages where id=?").run(draft.id)
+            if (who.addressed) round.errors.push(c.name + "：本轮未给出可见回复")
+          }
+        } catch (e) {
+          check()
+          round.errors.push(c.name + "：" + (e as Error).message)
+          if (l.current) this.db.write({ ...l.current, state: "partial" })
+          tried.set(c.id, mode ? limit : s.each)
+        }
+        l.clock = undefined
+        l.who = c.name
+        l.current = undefined
+        this.change(key)
+      }
+      if (round.left > 0 && round.requests >= requestCap) round.errors.push("本轮请求次数已用尽")
+      check()
+      l.who = "整理记忆"
+      this.change(key)
+      if (!redo && !room.story) await this.memory.extract(ctx)
+      check()
+      this.finish(l, "已结束")
+    } catch (e) {
+      if (!signal.aborted) {
+        round.errors.push((e as Error).message)
+        this.finish(l, "已停止")
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+    return round
+  }
+}

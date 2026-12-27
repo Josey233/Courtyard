@@ -1,0 +1,726 @@
+import { useState } from "react"
+import { PortraitSelector } from "./art"
+import { Face, cast } from "./portraits"
+import {
+  Camera,
+  History,
+  Upload,
+  FileDown,
+  Check,
+  RefreshCw,
+  Plus,
+  Plug,
+  Trash2,
+  Copy,
+  Pencil,
+  Square,
+  Shapes,
+  Cloud,
+} from "lucide-react"
+import {
+  Avatar,
+  call,
+  Modal,
+  Fold,
+  form,
+  options,
+  opts,
+  ToggleList,
+  toast,
+  Header,
+  Blank,
+  date,
+  type UI,
+  type Item,
+} from "./kit"
+import {
+  protocols,
+  parameters,
+  providerDefaults,
+  profileDefaults,
+  charDefaults,
+  memoryDefaults,
+  type Character,
+  type Provider,
+  type Profile,
+} from "../types"
+export const titles: Record<string, string> = {
+  providers: "API 连接",
+  profiles: "模型配置",
+  characters: "角色",
+  rooms: "聊天",
+  memories: "记忆",
+}
+function controls(m: Profile, f: ReturnType<typeof form>["f"]) {
+  const cap = (k: string) => m.caps.includes(k)
+  return (
+    <>
+      {cap("temperature") && f("temperature", "Temperature", "text", "留空跟随默认")}
+      {cap("topP") && f("topP", "Top P", "text", "留空跟随默认")}
+      {cap("reason") && f("reason", "推理强度", "text", "按模型文档填写")}
+      {f("max", cap("max") || cap("newMax") ? "输出上限 / 预留" : "输出预留（不发送）", "number")}
+      {f("context", "总上下文长度", "number")}
+      {cap("extra") && f("extra", "额外参数 JSON", "area", '如 {"seed": 3}，勿填凭据')}
+    </>
+  )
+}
+function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) {
+  const { f, patch } = form(v, set)
+  const p = ui.data.providers.find((x) => x.id === v.provider)
+  const caps = Object.entries(parameters).filter(
+    ([k]) => !["usage", "newMax"].includes(k) || ["chat", "compatible"].includes(p?.protocol || ""),
+  )
+  return (
+    <>
+      {f("provider", "连接", [["", "请选择"], ...options(ui.data.providers)])}
+      {f("name", "配置名称", "text", "留空使用模型 ID")}
+      <label className="full">
+        模型 ID
+        <input
+          value={v.model}
+          list="models"
+          onChange={(e) => patch("model", e.target.value)}
+          placeholder="自由填写，或从已获取列表选择"
+        />
+        <datalist id="models">
+          {p?.models.map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </datalist>
+      </label>
+      {f("stream", "流式输出", "bool")}
+      {f("confirm", "每次调用前确认", "bool")}
+      <Fold name="模型能力与推理参数">
+        <p className="full">按模型文档选中支持的参数。未勾选的参数不会发送。Claude 必需输出上限。</p>
+        <ToggleList items={caps} values={v.caps} set={(x) => patch("caps", x)} />
+        {controls(v, f)}
+      </Fold>
+      <Fold name="模型价格与免费额度">
+        {f("priced", "覆盖连接价格（含免费）", "bool")}
+        {f("freeTokens", "赠送总 tokens", "number")}
+        {v.priced && (
+          <>
+            {f("priceIn", "输入 / 百万 tokens", "number")}
+            {f("priceOut", "输出 / 百万 tokens", "number")}
+            {f("priceCache", "缓存读取 / 百万", "text", "默认同输入")}
+          </>
+        )}
+      </Fold>
+    </>
+  )
+}
+function ConnectionFields({ v, set }: { v: any; set: (v: any) => void }) {
+  const { f } = form(v, set)
+  const vertex = v.protocol === "vertex",
+    account = vertex && v.vertexMode === "account"
+  const update = (delta: any) =>
+    set({ ...v, ...delta, account: "", key: "", headers: "", auth: "auto", secured: false })
+  return (
+    <>
+      {f("name", "连接名称", "text", "区分账户或站点")}
+      <label>
+        <span>协议</span>
+        <select
+          value={v.protocol}
+          onChange={(e) => {
+            const protocol = e.target.value
+            if (protocol === "vertex" || vertex)
+              update({
+                protocol,
+                url: "",
+                model: protocol === "vertex" ? "gemini-helium" : "",
+                project: "",
+                location: "global",
+                vertexMode: "account",
+                models: [],
+              })
+            else set({ ...v, protocol })
+          }}
+        >
+          {Object.entries(protocols).map(([k, n]) => (
+            <option value={k} key={k}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+      {vertex ? (
+        <>
+          <label className="full">
+            <span>Vertex AI 认证方式</span>
+            <select
+              value={v.vertexMode}
+              onChange={(e) =>
+                update({
+                  vertexMode: e.target.value,
+                  model: e.target.value === "express" ? "" : v.model || "gemini-helium",
+                })
+              }
+            >
+              <option value="account">服务账号 JSON · 自动刷新令牌</option>
+              <option value="key">Google Cloud API Key · 已绑定服务账号</option>
+              <option value="express">Express Mode API Key</option>
+            </select>
+          </label>
+          {account && (
+            <div className="full">
+              <label className="button outline">
+                <Upload />
+                选择服务账号 JSON
+                <input
+                  hidden
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ""
+                    if (!file) return
+                    try {
+                      if (file.size > 65536) throw Error()
+                      const raw = await file.text(),
+                        a = JSON.parse(raw)
+                      if (
+                        a.type !== "service_account" ||
+                        !a.private_key ||
+                        typeof a.project_id !== "string"
+                      )
+                        throw Error()
+                      set((prev: any) =>
+                        prev.protocol === "vertex" && prev.vertexMode === "account"
+                          ? { ...prev, project: a.project_id, account: raw }
+                          : prev,
+                      )
+                    } catch {
+                      toast("请选择 Google Cloud 的服务账号 JSON 密钥文件")
+                    }
+                  }}
+                />
+              </label>{" "}
+              <small>
+                {v.account ? "已选择，保存后加密" : v.secured ? "已加密保存" : "自动读取项目 ID，可修改"}
+              </small>
+            </div>
+          )}
+          {v.vertexMode !== "express" && (
+            <>
+              {f("project", "项目 ID", "text", "Google Cloud Project ID")}
+              {f("location", "地区", "text", "global 或 us-central1")}
+            </>
+          )}
+          <p className="full">
+            {v.vertexMode === "express"
+              ? "仅支持 Express 已开放模型。Helium 请改用服务账号方式。"
+              : "自动生成 Google 官方地址。Helium 推荐 global。更改项目、地区或认证方式后需重新提供凭据和代理。"}
+            {v.id ? " 已有模型请在模型行单独编辑。" : ""}
+          </p>
+        </>
+      ) : (
+        f("url", "API Base URL", "text", "填写含版本的根路径，如 https://你的域名/v1", true)
+      )}
+      {!account &&
+        f(
+          "key",
+          v.secured ? "API Key · 已加密保存" : "API Key",
+          "password",
+          v.secured ? "留空保留原值" : "请输入密钥",
+          true,
+        )}
+      {(!vertex || !v.id) && f("model", "默认模型 ID", "text", "填写后自动创建模型配置")}
+      {f("enabled", "启用连接", "bool")}
+      {vertex ? (
+        f(
+          "proxy",
+          "HTTP(S) 代理地址",
+          "password",
+          v.secured ? "留空保留原值" : "可选，如 http://127.0.0.1:7890",
+          true,
+        )
+      ) : (
+        <p className="full">
+          聊天订阅与 API 额度分开。保存后可测试连接、获取模型，或直接填写模型 ID。
+          {v.secured && "更换地址会清除原凭据，需重新填写。"}
+        </p>
+      )}
+      <Fold name="认证、网络与其他设置">
+        {f("vendor", "服务商名称", "text", "默认按协议统计")}
+        {!vertex && (
+          <>
+            {f("auth", "认证方式", [
+              ["auto", "按协议自动"],
+              ["bearer", "Bearer"],
+              ["x-api-key", "x-api-key"],
+              ["x-goog-api-key", "x-goog-api-key"],
+              ["none", "无 / 自定义"],
+            ])}
+            {f("headers", "加密自定义请求头 JSON", "area", "留空保留，输入 {} 清空")}
+            {f("proxy", "HTTP(S) 代理地址", "password", "留空保留")}
+          </>
+        )}
+        {f("clear", "清除旧凭据并重新保存", "bool")}
+        {f("timeout", "超时 / 秒", "number")}
+        {f("retries", "失败重试次数", "number")}
+        {f("parallel", "最大并发", "number")}
+        {f("credit", "一次性赠送金额", "number")}
+        {f("priceIn", "输入单价 / 百万 tokens", "number")}
+        {f("priceOut", "输出单价 / 百万 tokens", "number")}
+        {f("note", "备注", "area", "请勿填写密钥")}
+      </Fold>
+    </>
+  )
+}
+function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) => void }) {
+  const { f, patch } = form(v, set)
+  const [versions, history] = useState<any[]>([])
+  const [provider, choose] = useState(ui.data.profiles.find((x) => x.id === v.profile)?.provider || "")
+  const m = ui.data.profiles.find((x) => x.id === v.profile)
+  const ov = form(v.override, (o) => patch("override", o))
+  return (
+    <>
+      <div className="identity full">
+        <Avatar c={v} size={65} />
+        <PortraitSelector value={v.portrait} choose={(portrait) => set({ ...v, portrait, avatar: "" })} />
+        <label className="outline button">
+          <Camera />
+          上传头像
+          <input
+            hidden
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              if (!file) return
+              if (file.size > 3e6) return toast("请选择 3 MB 内的图片")
+              const bitmap = await createImageBitmap(file),
+                canvas = document.createElement("canvas"),
+                size = Math.min(bitmap.width, bitmap.height)
+              canvas.width = canvas.height = 256
+              canvas
+                .getContext("2d")!
+                .drawImage(
+                  bitmap,
+                  (bitmap.width - size) / 2,
+                  (bitmap.height - size) / 2,
+                  size,
+                  size,
+                  0,
+                  0,
+                  256,
+                  256,
+                )
+              set({ ...v, portrait: "", avatar: canvas.toDataURL("image/webp", 0.92) })
+            }}
+          />
+        </label>
+        {(v.avatar || v.portrait) && (
+          <button onClick={() => set({ ...v, avatar: "", portrait: "" })}>移除</button>
+        )}
+        <i />
+        {v.id && (
+          <button
+            className="outline"
+            onClick={async () => {
+              const list = await call("versions", v.id)
+              if (!list.length) toast("暂无旧版本，下一次修改会自动保存")
+              history(list)
+            }}
+          >
+            <History />
+            版本
+          </button>
+        )}
+      </div>
+      {versions.length > 0 && (
+        <div className="full">
+          {versions.map((x) => (
+            <details key={x.id}>
+              <summary>
+                {date(x.time)} · {x.name}
+              </summary>
+              <pre>{x.persona}</pre>
+              <p>
+                变更字段 ·{" "}
+                {Object.keys(charDefaults)
+                  .filter((k) => JSON.stringify(x[k]) !== JSON.stringify((v as any)[k]))
+                  .join(" / ")}
+              </p>
+              <button
+                className="outline"
+                onClick={() => {
+                  choose(ui.data.profiles.find((y) => y.id === x.profile)?.provider || "")
+                  set({ ...x, id: v.id })
+                  history([])
+                  toast("已载入此版本，保存后生效")
+                }}
+              >
+                载入版本
+              </button>
+            </details>
+          ))}
+        </div>
+      )}
+      {f("name", "角色名")}
+      {f("address", "如何称呼你")}
+      <label>
+        API 连接
+        <select
+          value={provider}
+          onChange={(e) => {
+            choose(e.target.value)
+            set({
+              ...v,
+              profile: ui.data.profiles.find((x) => x.provider === e.target.value)?.id || "",
+              override: {},
+            })
+          }}
+        >
+          <option value="">全部连接</option>
+          {ui.data.providers.map((x) => (
+            <option value={x.id} key={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {f("profile", "绑定模型", [
+        ["", "请选择模型配置"],
+        ...options(ui.data.profiles.filter((x) => !provider || x.provider === provider)),
+      ])}
+      {m?.model.trim() === "gemini-helium" &&
+        ui.data.providers.some((p) => p.id === m.provider && p.protocol === "vertex") &&
+        f("flashFallback", "429 重试两次后临时用 3.8 Flash", "bool")}
+      {f(
+        "persona",
+        "人格与系统提示词",
+        "large",
+        "用自己的方式描述这个人的经历、个性、说话方式、跟你的关系，以及需要遵守的约定。",
+      )}
+      <Fold name="身份、外貌与关系">
+        {f("nick", "昵称")}
+        {f("aliases", "别名（逗号分隔）")}
+        {f("bio", "简介")}
+        {f("background", "身份背景")}
+        {f("look", "外貌")}
+        {f("personality", "性格")}
+        {f("style", "语言风格")}
+        {f("preference", "表达偏好")}
+        {f("emotion", "情绪表现")}
+        {f("interests", "兴趣与知识领域")}
+        {f("bond", "与你的关系")}
+        {f("others", "如何称呼其他成员")}
+        {f("relations", "与其他成员的关系", "area")}
+        {f("rules", "特殊约定", "area")}
+        {f("examples", "对话示例", "area")}
+      </Fold>
+      <Fold name="发言偏好">
+        <p className="full">倾向和优先级范围为 0 至 100。</p>
+        {f("active", "发言积极性", "number")}
+        {f("interrupt", "插话倾向", "number")}
+        {f("priority", "点名优先级", "number")}
+        {f("tease", "调侃倾向", "number")}
+        {f("add", "主动补充", "bool")}
+        {f("debate", "主动反驳", "bool")}
+        {f("silent", "允许沉默", "bool")}
+        {f("length", "默认回复长度")}
+      </Fold>
+      <Fold name="独立参数与预算">
+        {f("isolatedPrivate", "私聊仅用本会话记忆", "bool")}
+        {v.isolatedPrivate && (
+          <p className="full">
+            私聊不引用全局记忆，不调用额外的摘要、提取或向量模型。角色卡和本会话内容仍发给绑定的聊天模型。
+          </p>
+        )}
+        <p className="full">留空继承模型配置，预算填 0 表示不限。</p>
+        {m && controls(m, ov.f)}
+        {f("input", "输入预算（0 跟随全局）", "number")}
+        {f("budget", "角色每日费用上限", "number")}
+      </Fold>
+    </>
+  )
+}
+export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: any; close: () => void }) {
+  const defaults: any = {
+    providers: providerDefaults,
+    profiles: profileDefaults,
+    characters: charDefaults,
+    rooms: { name: "", kind: "group", members: [], muted: [] },
+    memories: { ...memoryDefaults, room: ui.room },
+  }
+  const [v, set] = useState<any>({ ...defaults[kind], ...obj })
+  const { f, patch } = form(v, set)
+  const save = async () => {
+    let value = { ...v }
+    if (kind === "profiles" && !v.name) value.name = v.model
+    if (kind === "rooms" && !v.name)
+      value.name = ui.data.characters
+        .filter((x) => v.members.includes(x.id))
+        .map((x) => x.name)
+        .join("、")
+    if (
+      kind === "memories" &&
+      ((v.scope === "global" && v.scope !== obj?.scope) ||
+        (v.id && (v.scope !== obj?.scope || v.room !== obj?.room || v.owner !== obj?.owner))) &&
+      !confirm("可见范围变更后，新范围内的角色和模型将可以读取这条记忆。确定继续？")
+    )
+      return
+    const key = await call("save", { kind, value })
+    close()
+    if (kind === "rooms") {
+      ui.select(key)
+      ui.go("聊天")
+    } else toast(titles[kind] + "已保存")
+  }
+  return (
+    <Modal
+      title={(v.id ? "编辑" : "新建") + titles[kind]}
+      save={save}
+      close={close}
+      wide={kind === "characters"}
+    >
+      <div className="grid">
+        {kind === "providers" ? (
+          <ConnectionFields v={v} set={set} />
+        ) : kind === "profiles" ? (
+          <ModelFields ui={ui} v={v} set={set} />
+        ) : kind === "characters" ? (
+          <CharacterFields ui={ui} v={v} set={set} />
+        ) : kind === "rooms" ? (
+          <>
+            {f("name", "聊天名称", "text", "留空使用成员名", true)}
+            {!v.id &&
+              f("kind", "类型", [
+                ["group", "群聊"],
+                ["private", "一对一私聊"],
+              ])}
+            <p className="full">
+              选择成员 · {v.members.length} 人。群聊成员可看到本聊天室的现有历史。私聊创建后不能更换成员。
+            </p>
+            {ui.data.characters.map((c) => (
+              <button
+                key={c.id}
+                className={"memberPick " + (v.members.includes(c.id) ? "chosen" : "")}
+                disabled={v.id && v.kind === "private"}
+                onClick={() =>
+                  patch(
+                    "members",
+                    v.kind === "private"
+                      ? [c.id]
+                      : v.members.includes(c.id)
+                        ? v.members.filter((x: string) => x !== c.id)
+                        : [...v.members, c.id],
+                  )
+                }
+              >
+                <Avatar c={c} size={32} />
+                {c.name}
+                <i />
+                {v.members.includes(c.id) && <Check />}
+              </button>
+            ))}
+          </>
+        ) : (
+          <>
+            {f("text", "记忆内容", "area")}
+            {f(
+              "kind",
+              "类别",
+              opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"),
+            )}
+            {f(
+              "truth",
+              "信息性质",
+              opts("用户陈述", "AI 推断", "玩笑", "虚构设定", "情景模拟", "已过时", "待核实"),
+            )}
+            {f("scope", "可见范围", [
+              ["room", "仅此聊天"],
+              ["private", "仅与指定角色私聊"],
+              ["global", "全局共享"],
+            ])}
+            {v.scope === "private"
+              ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
+              : v.scope === "room"
+                ? f("room", "聊天", [["", "请选择"], ...options(ui.data.rooms)])
+                : null}
+            {f("importance", "重要度 / 100", "number")}
+            {f("confidence", "可信度 / 100", "number")}
+            {f("valid", "启用", "bool")}
+            {f("pinned", "固定", "bool")}
+            <span className="full">相关角色</span>
+            <ToggleList
+              items={options(ui.data.characters)}
+              values={v.people}
+              set={(x) => patch("people", x)}
+            />
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+function Actions({ ui, kind, v }: { ui: UI; kind: string; v: any }) {
+  return (
+    <div className="rowActions">
+      <button title="编辑" onClick={() => ui.open(kind, v)}>
+        <Pencil />
+      </button>
+      <button
+        title="复制"
+        onClick={() =>
+          ui.open(kind, { ...v, id: "", name: v.name + " 副本", secured: false, status: "未测试" })
+        }
+      >
+        <Copy />
+      </button>
+      <button
+        title="删除"
+        className="danger"
+        onClick={() => confirm("删除「" + v.name + "」？") && call("remove", { kind, key: v.id })}
+      >
+        <Trash2 />
+      </button>
+    </div>
+  )
+}
+function Probe({ p, m }: { p: Provider; m?: Profile }) {
+  const [busy, set] = useState(false)
+  return busy ? (
+    <button className="outline" onClick={() => call("cancelTest", p.id)}>
+      <Square />
+      取消
+    </button>
+  ) : (
+    <button
+      className="outline"
+      disabled={!p.enabled}
+      onClick={async () => {
+        set(true)
+        try {
+          toast(await call("test", { provider: p.id, model: m?.id }))
+        } finally {
+          set(false)
+        }
+      }}
+    >
+      {m ? <Plug /> : <RefreshCw />}
+      {m ? "调用测试" : "测试并获取模型"}
+    </button>
+  )
+}
+export function Connections({ ui }: { ui: UI }) {
+  return (
+    <div className="page">
+      <Header title="连接与模型" desc="每个连接单独保存凭据，可以创建多个模型配置。">
+        <button className="primary" onClick={() => ui.open("providers")}>
+          <Plus />
+          添加连接
+        </button>
+      </Header>
+      {!ui.data.providers.length && (
+        <Blank>
+          <Cloud />
+          先添加 API 连接，再选择或手动填写模型 ID。
+        </Blank>
+      )}
+      {ui.data.providers.map((p) => (
+        <section key={p.id} className="connection">
+          <div className="line">
+            <span className="tile">
+              <Plug />
+            </span>
+            <div className="grow">
+              <h3>
+                {p.name} <em>{p.enabled ? p.status : "已停用"}</em>
+              </h3>
+              <p>
+                {protocols[p.protocol]} · {p.url}
+              </p>
+            </div>
+            {p.protocol === "vertex" ? <small>手填模型 ID · 在下方调用测试</small> : <Probe p={p} />}
+            <Actions ui={ui} kind="providers" v={p} />
+          </div>
+          {ui.data.profiles
+            .filter((m) => m.provider === p.id)
+            .map((m) => (
+              <div className="line inset" key={m.id}>
+                <Shapes />
+                <div className="grow">
+                  <b>{m.name}</b>
+                  <p>
+                    {m.model} · {m.stream ? "流式" : "非流式"} · {m.context.toLocaleString()} 上下文
+                  </p>
+                </div>
+                <Probe p={p} m={m} />
+                <Actions ui={ui} kind="profiles" v={m} />
+              </div>
+            ))}
+          <button
+            className="text"
+            onClick={() => ui.open("profiles", { provider: p.id, model: p.model || p.models[0] || "" })}
+          >
+            <Plus />
+            添加模型
+          </button>
+        </section>
+      ))}
+    </div>
+  )
+}
+export function Characters({ ui }: { ui: UI }) {
+  return (
+    <div className="page">
+      <Header title="角色" desc="每位成员都有独立的身份、模型与记忆。">
+        <button
+          className="outline"
+          onClick={async () => {
+            let card = await call("import")
+            if (card) ui.open("characters", card)
+          }}
+        >
+          <Upload />
+          导入角色卡
+        </button>
+        <button className="primary" onClick={() => ui.open("characters")}>
+          <Plus />
+          创建角色
+        </button>
+      </Header>
+      {!ui.data.characters.length && (
+        <div className="roleOffer">
+          <h2>挑一张喜欢的面孔</h2>
+          <p>选择头像后，为新角色取名、绑定模型、写下人格。</p>
+          <div className="roster">
+            {cast.map((x, i) => {
+              if (["Zcode", "SEED", "NovelAI"].includes(x.label)) return null
+              return (
+                <button key={x.file} onClick={() => ui.open("characters", { portrait: i + ":0" })}>
+                  <Face at={i} size={76} />
+                  {x.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {ui.data.characters.map((c) => (
+        <div className="line" key={c.id}>
+          <Avatar c={c} size={52} />
+          <div className="grow">
+            <h3>
+              {c.name} <em>{ui.data.profiles.find((x) => x.id === c.profile)?.name}</em>
+            </h3>
+            <p>{c.bio || c.persona || "未填写简介"}</p>
+          </div>
+          <button title="导出角色卡" onClick={() => call("export", { kind: "card", key: c.id })}>
+            <FileDown />
+          </button>
+          <button
+            className="outline"
+            onClick={() => ui.open("rooms", { members: [c.id], kind: "private" })}
+          >
+            私聊
+          </button>
+          <Actions ui={ui} kind="characters" v={c} />
+        </div>
+      ))}
+    </div>
+  )
+}

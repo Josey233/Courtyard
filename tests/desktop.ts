@@ -1,0 +1,438 @@
+import { generateKeyPairSync } from "node:crypto"
+import { _electron as electron, type Page } from "playwright-core"
+import {
+  mkdirSync,
+  cpSync,
+  existsSync,
+  readFileSync,
+  mkdtempSync,
+  writeFileSync,
+  readdirSync,
+} from "node:fs"
+import { join, resolve } from "node:path"
+import { mock } from "./mock"
+import assert from "node:assert/strict"
+import { setTimeout as pause } from "node:timers/promises"
+async function main() {
+  const dir = resolve(".work/desktop")
+  mkdirSync(dir, { recursive: true })
+  const test = mkdtempSync(join(dir, "test-"))
+  cpSync(process.env.COURTYARD_PREVIEW === "yes" ? ".work/visual-preview" : "运行", test, {
+    recursive: true,
+    filter: (src) => !src.endsWith("数据"),
+  })
+  const servers = await Promise.all([mock("西窗"), mock("东篱")])
+  const exe = join(test, "庭院.exe")
+  const env = {
+    SystemRoot: process.env.SystemRoot!,
+    USERPROFILE: process.env.USERPROFILE!,
+    TEMP: process.env.TEMP!,
+    APPDATA: process.env.APPDATA!,
+    LOCALAPPDATA: process.env.LOCALAPPDATA!,
+    PATH: process.env.SystemRoot + "\\System32",
+  }
+  const launch = () =>
+    electron.launch({
+      executablePath: exe,
+      cwd: test,
+      env,
+      timeout: 15000,
+      args: ["--disable-gpu", "--force-device-scale-factor=" + (process.argv[2] || "1")],
+    })
+  let app = await launch()
+  let p: Page = await app.firstWindow()
+  const snap = async (name: string) =>
+    p.screenshot({ path: join(dir, name + ".png"), animations: "disabled" })
+  const button = (name: string) => p.getByRole("button", { name, exact: true }).first().click()
+  const label = (s: string) =>
+    p.locator("dialog label").filter({ hasText: s }).first().locator("input,textarea,select").first()
+  const cmd = (op: string, a?: any) =>
+    p.evaluate(([op, a]) => (window as any).courtyard.call(op, a), [op, a])
+  const wait = (s: string) => p.getByText(s, { exact: true }).first().waitFor({ timeout: 6000 })
+  async function enter() {
+    p.setDefaultTimeout(5000)
+    p.on("pageerror", (err) => console.error("Error", err.message))
+    await wait("启动服务并进入聊天")
+    await p.locator(".sceneArt").evaluate((el: any) => el.decode())
+    await snap(
+      "launcher-" +
+        (process.argv[2] || "1") +
+        (p === app.windows()[0] &&
+        (await p.evaluate(() => document.documentElement.dataset.theme)) === "深色"
+          ? "-dark"
+          : ""),
+    )
+    const next = app.waitForEvent("window", { timeout: 8000 })
+    await button("启动服务并进入聊天")
+    p = await next
+    p.setDefaultTimeout(6500)
+    p.on("pageerror", (err) => console.error("Error", err.message))
+    await wait("聊天")
+    await pause(180)
+  }
+  try {
+    console.log(
+      "Executable",
+      await app.evaluate(({ app }) => ({
+        packaged: app.isPackaged,
+        db: app.getPath("userData"),
+        app: app.getAppPath(),
+        runtime: process.versions.node,
+      })),
+    )
+    await enter()
+    await snap("empty")
+    const scale = Number(process.argv[2] || 1)
+    for (const [width, height] of [
+      [1920, 1080],
+      [2560, 1440],
+      [1290, 876],
+    ]) {
+      const w = Math.round(width / scale),
+        h = Math.round(height / scale)
+      await app.evaluate(
+        ({ BrowserWindow }, size) =>
+          BrowserWindow.getAllWindows()
+            .find((b) => b.webContents.getURL().endsWith("#chat"))!
+            .setContentSize(size[0], size[1]),
+        [w, h],
+      )
+      await pause(120)
+      const metrics = await p.evaluate(() => ({
+        width: innerWidth,
+        height: innerHeight,
+        dpi: devicePixelRatio,
+        overflow: [...document.querySelectorAll("main,nav,.welcome,.rooms")].some(
+          (n) => n.scrollWidth > n.clientWidth + 2 || n.scrollHeight > n.clientHeight + 2,
+        ),
+      }))
+      console.log("Layout", width, height, metrics)
+      assert(!metrics.overflow)
+      assert(Math.abs(metrics.dpi - scale) < 0.03)
+    }
+    await app.evaluate(
+      ({ BrowserWindow }, h) =>
+        BrowserWindow.getAllWindows()
+          .find((b) => b.webContents.getURL().endsWith("#chat"))!
+          .setContentSize(1250, h),
+      Math.round(960 / scale),
+    )
+    await pause(100)
+    let state = (await cmd("state")).value
+    assert.ok(state.path.startsWith(test))
+    assert.equal(state.rooms.length + state.characters.length + state.providers.length, 0)
+    console.log("11 empty first run passed")
+    await button("画册")
+    assert.equal(await p.locator(".roster button").count(), 13)
+    await p.locator(".roster button").first().click()
+    await p.waitForSelector(".sheetArt")
+    const sheets = new Set<string>()
+    for (let i = 0; i < 13; i++) {
+      sheets.add(
+        await p.locator(".sheetArt").evaluate(async (el: HTMLImageElement) => {
+          await el.decode()
+          if (el.naturalWidth !== 1536 || el.naturalHeight !== 1024) throw Error("Sheet size mismatch")
+          return el.src
+        }),
+      )
+      await p.getByTitle("下一位").click()
+    }
+    assert.equal(sheets.size, 13)
+    await p.keyboard.press("Escape")
+    await p.locator("dialog").waitFor({ state: "detached" })
+    console.log("13 local character sheets decoded and cycled OK")
+    await p.locator(".albumBar button").nth(1).click()
+    await p.waitForSelector('.sceneArt[src*="night"]')
+    await pause(300)
+    await p.locator(".artCredits summary").click()
+    await p.locator(".artCredits").getByText(/上善无形/).waitFor()
+    await p.locator(".artCredits summary").click()
+    await snap("album")
+    await p.getByTitle("放大合照").click()
+    await p.waitForSelector("dialog .zoomArt")
+    await p.keyboard.press("Escape")
+    await p.locator("dialog").waitFor({ state: "detached" })
+    await p.locator(".albumBar button").nth(2).click()
+    await p.waitForSelector('.sceneArt[src*="snow"]')
+    await p.locator(".sceneArt").evaluate((el: any) => el.decode())
+    await snap("winter")
+    await p.locator(".albumBar button").first().click()
+    await p.waitForSelector('.sceneArt[src*="picnic"]')
+    console.log("All three scene selections OK")
+    await button("连接")
+    for (let i = 0; i < 2; i++) {
+      await button("添加连接")
+      await label("连接名称").fill("测试连接 " + i)
+      await label("协议").selectOption(i ? "gemini" : "chat")
+      await label("API Base").fill(servers[i].url)
+      await label("API Key").fill("fake-ui-secret-" + i)
+      await label("默认模型").fill("mock-ui-" + i)
+      await button("保存")
+      await p.locator("dialog").waitFor({ state: "detached" })
+    }
+    await button("测试并获取模型")
+    await wait("已连接 · 2 个模型")
+    await button("调用测试")
+    await wait("模型调用成功")
+    await snap("connections")
+    await button("角色")
+    const offers = p.locator(".roleOffer .roster button")
+    assert.deepEqual(await offers.allTextContents(), [
+      "Gemini",
+      "ChatGPT",
+      "Grok",
+      "DeepSeek",
+      "Qwen",
+      "Claude",
+      "GLM",
+      "Hunyuan",
+      "Kimi",
+      "MiniMax",
+    ])
+    await snap("role-offer")
+    for (let i = 0; i < 2; i++) {
+      await button("创建角色")
+      await button("庭院头像")
+      await p
+        .locator("dialog .selector button")
+        .nth(i === 0 ? 0 : 5)
+        .click()
+      if (i === 1) {
+        await p.locator(".toast").waitFor({ state: "hidden" })
+        await snap("avatars")
+      }
+      await p.locator("dialog .expressions button").first().click()
+      await label("角色名").fill(i ? "东篱" : "西窗")
+      await label("如何称呼你").fill("友人")
+      await label("API 连接").selectOption({ index: i + 1 })
+      await label("人格与系统提示词").fill("测试人格 " + i)
+      if (i === 1) await snap("profile")
+      await button("保存")
+      await p.locator("dialog").waitFor({ state: "detached" })
+    }
+    await button("聊天")
+    await p.getByTitle("新建聊天").click()
+    await label("聊天名称").fill("庭院测试群")
+    await p.locator(".memberPick").nth(0).click()
+    await p.locator(".memberPick").nth(1).click()
+    await button("保存")
+    servers[0].state.answer = "可以先从 **一杯热茶** 开始。@东篱 觉得呢？"
+    servers[1].state.answer = "同意，配上刚烤好的点心吧。"
+    servers[0].state.firstDelay = 1700
+    servers[1].state.busyOnce = true
+    await p.locator(".composer textarea").fill("@西窗 记住我喜欢红茶，周末喝点什么？")
+    await p.locator(".composer textarea").press("Enter")
+    const title = p.locator(".chatTitle .grow small")
+    await title.filter({ hasText: "等待首字 1 秒" }).waitFor({ timeout: 5000 })
+    await title.filter({ hasText: "3 秒后重试" }).waitFor({ timeout: 7000 })
+    await title.filter({ hasText: "1 秒后重试" }).waitFor({ timeout: 4000 })
+    await wait(servers[1].state.answer)
+    await p
+      .locator(".by")
+      .filter({ hasText: /首字 1\.\d 秒/ })
+      .first()
+      .waitFor({ timeout: 3000 })
+    servers[0].state.firstDelay = 0
+    console.log("First visible token timer and live retry countdown OK")
+    await p.getByTitle("聊天背景").click()
+    await p.locator(".sceneOptions button").nth(1).click()
+    await p.waitForSelector('.miniScene .sceneArt[src*="night"]')
+    assert.equal((await cmd("state")).value.settings.scene, "picnic")
+    await p.getByTitle("聊天背景").click()
+    await p.locator(".selector button").nth(0).click()
+    await p.waitForSelector(".solo")
+    await p.waitForSelector(".watermark")
+    await p.locator(".toast").waitFor({ state: "hidden" })
+    await snap("personal")
+    await p.getByTitle("聊天背景").click()
+    await button("纯色")
+    await p.waitForSelector(".minimal")
+    assert.equal(await p.locator(".postcard,.watermark,.miniScene").count(), 0)
+    await p.getByTitle("聊天背景").click()
+    await button("跟随画册")
+    await p.waitForSelector('.miniScene .sceneArt[src*="picnic"]')
+    await pause(450)
+    if (scale === 1.5) await p.waitForSelector(".panorama")
+    assert.equal(await p.locator(".member .face").count(), 2)
+    console.log("Room-specific art and built-in portraits OK")
+    await snap("chat")
+    if (scale === 1.5) await snap("scroll")
+    if (await p.locator(".postcard").isVisible()) {
+      await p.locator(".postcard").click()
+      await p.waitForSelector('.postcard[title*="Claude"]')
+      console.log("Postcard switched")
+    }
+    assert.ok(JSON.stringify(servers[1].logs.at(-1)).includes("一杯热茶"))
+    assert.equal(servers[1].logs.at(-1)?.headers["x-goog-api-key"], "fake-ui-secret-1")
+    state = (await cmd("state")).value
+    assert.ok(!JSON.stringify(state).includes("fake-ui-secret"))
+    assert.equal((await cmd("history", { key: state.rooms[0].id, count: 20 })).value.messages.length, 3)
+    console.log("UI created 2 providers and characters, native DPAPI, list, probe, chat, follow-up OK")
+    await p.getByTitle("情景模拟", { exact: true }).click()
+    await button("开始情景模拟")
+    await p.getByTitle("调整在场状态").click()
+    await p.getByLabel("东篱的剧情状态").selectOption("失踪")
+    await p.locator(".storyStrip").getByText("东篱 · 失踪").waitFor()
+    const director = p.getByLabel("本局主持", { exact: true })
+    assert.equal(await director.inputValue(), "")
+    await director.selectOption({ index: 1 })
+    await button("确认启用本局 GM")
+    await wait("保存主持设置")
+    await snap("story-panel")
+    await director.selectOption("")
+    await button("切回本地判断")
+    await p.getByText("本局主持 · 本地判断", { exact: false }).first().waitFor()
+    await p.keyboard.press("Escape")
+    await snap("story-active")
+    await button("结束游戏")
+    await p.locator(".storyStrip").waitFor({ state: "detached" })
+    console.log("Story controls, presence and exit OK")
+    await button("记忆")
+    await wait("@西窗 记住我喜欢红茶，周末喝点什么")
+    await snap("memory")
+    await button("用量")
+    await pause(200)
+    await snap("usage")
+    await button("检测")
+    await wait("API 质量检测中心")
+    await button("开始检测")
+    await p.locator(".qcReport .qcNote").waitFor({ timeout: 5000 })
+    assert.equal(await p.locator(".qcGrid").count(), 3)
+    await snap("quality")
+    console.log("Quality center: 2 synthetic probes and saved report OK")
+    await button("设置")
+    await button("深色")
+    await button("保存设置")
+    await pause(200)
+    await snap("settings")
+    await button("聊天")
+    await p.locator(".toast").waitFor({ state: "hidden" })
+    await snap("dark")
+    const backup = (await cmd("backup")).value
+    assert.ok(existsSync(backup))
+    assert.equal(readFileSync(backup).includes(Buffer.from("fake-ui-secret")), false)
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
+    }, backup)
+    await cmd("edit", {
+      key: (await cmd("history", { key: state.rooms[0].id, count: 20 })).value.messages[0].id,
+    })
+    const next = app.waitForEvent("window", { timeout: 8000 })
+    await cmd("restore").catch(() => {})
+    p = await next
+    p.setDefaultTimeout(5500)
+    await wait(servers[1].state.answer)
+    assert.equal((await cmd("history", { key: state.rooms[0].id, count: 20 })).value.messages.length, 3)
+    console.log("Verified SQLite backup, no clear secret, restore OK")
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, test)
+    const migrated = app.waitForEvent("window", { timeout: 8000 })
+    await cmd("migrate").catch(() => {})
+    p = await migrated
+    p.setDefaultTimeout(5500)
+    await wait(servers[1].state.answer)
+    const moved = (await cmd("state")).value
+    assert.notEqual(moved.path, state.path)
+    assert.ok(existsSync(join(state.path, "courtyard.sqlite")))
+    assert.equal((await cmd("check")).value, "ok")
+    console.log("Custom data directory migration, original preserved OK")
+    await app.close()
+    app = await launch()
+    p = await app.firstWindow()
+    await enter()
+    await wait(servers[1].state.answer)
+    await button("连接")
+    await button("调用测试")
+    await wait("模型调用成功")
+    await pause(250)
+    assert.equal(servers[0].logs.at(-1)?.headers.authorization, "Bearer fake-ui-secret-0")
+    console.log("Clean restart and encrypted key roundtrip OK")
+    await button("聊天")
+    servers[0].state.delay = 1200
+    servers[0].state.answer = "中断之前"
+    await p.locator(".composer textarea").fill("只让@西窗 单独回答")
+    await p.locator(".composer textarea").press("Enter")
+    await wait("中断")
+    const died = new Promise<void>((ok) => app.process().once("exit", () => ok()))
+    const pid = await app.evaluate(() => process.pid)
+    console.log("Isolated crash PID", pid, app.process().pid)
+    process.kill(pid, "SIGKILL")
+    await Promise.race([died, pause(2100)])
+    await pause(1300)
+    app = await launch()
+    p = await app.firstWindow()
+    await enter()
+    await wait("已中断")
+    const recovered = await cmd("history", { key: state.rooms[0].id, count: 20 })
+    assert.equal(recovered.value.messages.at(-1).state, "partial")
+    assert.equal(recovered.value.last.state, "异常退出")
+    console.log("Forced interruption and recovery OK")
+    await button("启动器")
+    const window = app.windows().find((x) => x.url().endsWith("#launcher"))!
+    await window.getByTitle("停止服务").click()
+    await window.getByText("本地服务未启动", { exact: false }).waitFor({ timeout: 4500 })
+    console.log("Service stop OK")
+    const nextStart = app.waitForEvent("window", { timeout: 5000 })
+    await window.getByText("启动服务并进入聊天").click()
+    p = await nextStart
+    await wait(servers[1].state.answer)
+    await button("启动器")
+    const restarted = app.waitForEvent("window", { timeout: 5000 })
+    await window.getByTitle("重启服务").click()
+    p = await restarted
+    await wait("已中断")
+    console.log("Service start, restart OK")
+    await button("连接")
+    await button("添加连接")
+    await label("连接名称").fill("Vertex 测试")
+    await label("协议").selectOption("vertex")
+    const json = JSON.stringify({
+      type: "service_account",
+      project_id: "demo-vertex",
+      client_email: "test@demo-vertex.iam.gserviceaccount.com",
+      private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
+        format: "pem",
+        type: "pkcs8",
+      }),
+    })
+    await p
+      .locator("dialog input[type=file]")
+      .setInputFiles({ name: "test.json", mimeType: "application/json", buffer: Buffer.from(json) })
+    await wait("已选择，保存后加密")
+    assert.equal(await label("项目 ID").inputValue(), "demo-vertex")
+    assert.equal(await label("默认模型").inputValue(), "gemini-helium")
+    await snap("vertex")
+    await button("保存")
+    await p.locator("dialog").waitFor({ state: "detached" })
+    const vertex = (await cmd("state")).value
+    assert.ok(
+      vertex.providers.find(
+        (x: any) => x.protocol === "vertex" && x.secured && x.project === "demo-vertex",
+      ),
+    )
+    assert.ok(!JSON.stringify(vertex).includes("PRIVATE KEY"))
+    assert.equal(
+      await p.locator(".connection").filter({ hasText: "Vertex 测试" }).getByText("测试并获取模型").count(),
+      0,
+    )
+    console.log("Vertex JSON import, encrypted save and project auto-fill OK")
+  } catch (e) {
+    console.error(
+      await p
+        .locator("body")
+        .innerText({ timeout: 1500 })
+        .catch(() => "-"),
+    )
+    await snap("failure").catch(() => {})
+    throw e
+  } finally {
+    await app.close().catch(() => {})
+    servers.forEach((s) => s.close())
+  }
+}
+main().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

@@ -1,0 +1,810 @@
+/* A single artwork palette shared between both windows. */
+:root {
+  --bg: #fffbfb;
+  --surface: #fffefd;
+  --soft: #f9f6fc;
+  --rail: #f3edfc;
+  --line: #eae2ef;
+  --text: #403854;
+  --muted: #7b728e;
+  --green: #7151bb;
+  --hover: #f6effe;
+  --accent: #eee5ff;
+  --primary: #7956c9;
+  --glow: #9876e6;
+  --gold: #d1a161;
+  --sheet: #fffaf4;
+  --blush: #ffedf3;
+  --shade: 0 5px 16px rgba(77, 49, 124, 0.06);
+  --paper: url(art/paper.png);
+  --ink: 0.18;
+  --blend: multiply;
+  --serif: "STZhongsong", "Microsoft YaHei UI", "SimSun", serif;
+}
+:root[data-scene="night"] {
+  --bg: #f8faff;
+  --soft: #f4f6fe;
+  --rail: #e7ecff;
+  --line: #e1e6f8;
+  --accent: #e4e9ff;
+  --primary: #5157b5;
+  --green: #5153ad;
+  --glow: #878ce9;
+  --hover: #e9ecff;
+}
+:root[data-scene="snow"] {
+  --bg: #fffbf8;
+  --soft: #fff6f2;
+  --rail: #ffede9;
+  --line: #f4dfde;
+  --accent: #ffdfdc;
+  --primary: #c45161;
+  --green: #ae4354;
+  --glow: #e78376;
+  --hover: #ffefec;
+}
+:root[data-theme="深色"] {
+  --bg: #211f31;
+  --surface: #2d293e;
+  --soft: #282439;
+  --rail: #211d30;
+  --text: #fbf2ff;
+  --muted: #beb5d0;
+  --line: #433c58;
+  --green: #cfbaff;
+  --primary: #805ccb;
+  --glow: #aa8de7;
+  --hover: #413757;
+  --accent: #4c3c6d;
+  --sheet: #362e42;
+  --blush: #463147;
+  --shade: 0 4px 15px #12102222;
+  --ink: 0.115;
+  --blend: screen;
+}
+:root[data-theme="深色"][data-scene="night"] {
+  --primary: #555dbd;
+  --glow: #868ee6;
+  --bg: #1c2035;
+  --soft: #222740;
+  --accent: #353d6e;
+  --green: #bac4ff;
+  --rail: #1a1e34;
+}
+:root[data-theme="深色"][data-scene="snow"] {
+  --primary: #bb5461;
+  --glow: #e38881;
+  --bg: #30242e;
+  --soft: #372936;
+  --accent: #613749;
+  --green: #ffc3bb;
+  --rail: #281f2a;
+}
+body {
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+}
+button,
+.button {
+  border-radius: 12px;
+  transition:
+    background 0.17s,
+    color 0.15s,
+    box-shadow 0.15s,
+    transform 0.17s;
+}
+button.primary,
+nav button.active,
+.rooms .tile {
+  background: linear-gradient(120deg, var(--glow), var(--primary));
+  color: white;
+  box-shadow:
+    inset 0 1px 1px #ffffff60,
+    0 4px 12px color-mix(in srgb, var(--primary) 23%, transparent);
+}
+button.primary:hover,
+.rooms .tile:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+button.primary:active,
+.rooms .tile:active {
+  transform: translateY(1px);
+}
+button.outline,
+.button.outline {
+  background: var(--surface);
+  border-color: var(--line);
+}
+button.outline:hover,
+.button.outline:hover {
+  background: var(--hover);
+}
+.toast {
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 26px;
+  font-size: 13px;
+  padding: 9px 20px;
+  box-shadow: var(--shade);
+  bottom: 15px;
+}
+.frame {
+  padding-left: 16px;
+  gap: 8px;
+}
+.frame img {
+  width: 25px;
+}
+.frame b {
+  font-family: var(--serif);
+  font-size: 16px;
+  letter-spacing: 0.13em;
+}
+.frame span {
+  font: 600 10px Georgia;
+  letter-spacing: 0.19em;
+  color: var(--green);
+  opacity: 0.76;
+}
+.frame.floating {
+  justify-content: flex-end;
+  align-items: flex-start;
+  height: 47px;
+  padding: 11px 13px 0;
+}
+.frame.floating button {
+  background: #fffdf5ec;
+  color: #554769;
+  border-radius: 20px 0 0 20px;
+  width: 40px;
+  height: 30px;
+}
+.frame.floating button:last-child {
+  border-radius: 0 20px 20px 0;
+}
+.frame.floating button:hover {
+  background: #fff;
+}
+.frame.floating button:last-child:hover {
+  background: #b74556;
+  color: white;
+}
+.frame.floating button svg {
+  width: 16px;
+}
+nav {
+  width: 78px;
+  padding-top: 12px;
+  gap: 8px;
+}
+.navJewel {
+  color: var(--gold);
+  font-size: 18px;
+  line-height: 24px;
+}
+nav button {
+  border-radius: 17px;
+  font-size: 12px;
+  font-weight: 500;
+  width: 54px;
+}
+nav button svg {
+  stroke-width: 1.8;
+}
+nav button.active svg {
+  fill: #ffffff27;
+}
+nav button:hover {
+  transform: translateY(-1px);
+}
+nav button.active:hover {
+  color: white;
+}
+.face,
+.charm {
+  display: inline-block;
+  background-repeat: no-repeat;
+  flex: none;
+  pointer-events: none;
+}
+.face {
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3px var(--line),
+    var(--shade);
+}
+.charm {
+  mix-blend-mode: multiply;
+  border-radius: 45%;
+  mask-image: radial-gradient(ellipse closest-side, #000 76%, transparent 103%);
+}
+[data-theme="深色"] .charm {
+  mix-blend-mode: screen;
+  filter: invert(1) hue-rotate(180deg) brightness(1.8);
+}
+.avatar,
+.avatar > .face {
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3px var(--line);
+}
+.avatar.t0 {
+  background: #eedfff;
+  color: #7351b4;
+}
+.avatars {
+  display: flex;
+  position: relative;
+  flex: none;
+  background: none;
+  width: 43px;
+  height: 45px;
+}
+.avatars .avatar {
+  position: absolute;
+  top: 1px;
+  left: 0;
+}
+.avatars .avatar + .avatar {
+  top: 13px;
+  left: 14px;
+}
+.sceneBanner {
+  position: relative;
+  width: 100%;
+  isolation: isolate;
+  user-select: none;
+  overflow: hidden;
+}
+.sceneArt {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1942/809;
+  object-fit: cover;
+  object-position: 50% 48%;
+  animation: develop 0.5s ease;
+}
+@keyframes develop {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.sceneControl,
+.cycle {
+  position: absolute;
+  z-index: 1;
+  box-shadow: 0 2px 9px #3c244230;
+  backdrop-filter: blur(12px);
+  background: #fffcf6ef;
+  color: #564465;
+  border-radius: 50px;
+  display: flex;
+  align-items: center;
+}
+.cycle {
+  top: calc(50% - 17px);
+  width: 34px;
+  height: 34px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.cycle.before {
+  left: 14px;
+}
+.cycle.after {
+  right: 14px;
+}
+.sceneBanner:hover .cycle,
+.cycle:focus-visible {
+  opacity: 1;
+}
+.sceneControl {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 14px;
+  gap: 1px;
+  padding: 2px 11px 2px 5px;
+}
+.sceneControl > span {
+  width: 1px;
+  height: 12px;
+  background: #d6c9d9;
+  margin: 0 6px 0 2px;
+}
+.sceneControl button {
+  color: inherit;
+  font-size: 12px;
+  min-height: 27px;
+  padding: 3px 4px;
+}
+.sceneControl button:hover {
+  background: #dabff449;
+}
+.sceneControl button.zoom {
+  padding: 4px 8px;
+}
+.zoom svg {
+  width: 14px;
+  height: 14px;
+}
+.sceneControl button b {
+  width: 6px;
+  height: 6px;
+  border-radius: 7px;
+  background: #cbbcd1;
+  transition: width 0.24s;
+}
+.sceneControl button[aria-pressed="true"] b {
+  width: 18px;
+  background: var(--primary);
+}
+dialog:has(.zoomArt, .sheetArt) {
+  width: min(94vw, 164vh, 1650px);
+}
+dialog:has(.sheetArt) {
+  width: min(86vw, 101vh, 1050px);
+}
+.sheetArt {
+  display: block;
+  width: 100%;
+  border-radius: 16px;
+}
+.zoomArt .sceneArt {
+  border-radius: 16px;
+}
+.galleryFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.galleryFoot button {
+  border: 1px solid var(--line);
+}
+/* Launcher */
+.launch {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  isolation: isolate;
+}
+.launch > .sceneBanner {
+  flex: 1;
+  min-height: 0;
+}
+.launch .sceneBanner > .sceneArt {
+  height: 100%;
+}
+.launch > .sceneBanner:after,
+.miniScene .sceneBanner:after {
+  content: "";
+  position: absolute;
+  height: 11px;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  background: radial-gradient(ellipse 13px 10px at 50% 100%, var(--surface) 96%, transparent 100%) center
+    bottom/24px 10px repeat-x;
+}
+.launch .sceneControl {
+  bottom: 23px;
+}
+.launchPanel {
+  position: relative;
+  padding: 0 39px;
+}
+.launchPanel:before,
+.welcome:before,
+.illustrated:before,
+.roleOffer:before,
+.pageHead:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--paper);
+  background-size: 510px;
+  mix-blend-mode: var(--blend);
+  opacity: var(--ink);
+  z-index: -1;
+}
+[data-theme="深色"] :is(.launchPanel, .welcome, .illustrated, .roleOffer, .pageHead):before {
+  filter: invert(1) hue-rotate(180deg) brightness(1.5);
+}
+.launchPanel:before {
+  opacity: 0.085;
+  mask-image: linear-gradient(90deg, #000, transparent 52%, #000);
+}
+.launchRow {
+  display: flex;
+  align-items: center;
+  gap: 30px;
+  min-height: 137px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-right: 1px solid var(--line);
+  padding-right: 32px;
+}
+.brand img {
+  filter: drop-shadow(0 4px 8px #8a65af38);
+}
+.brand h1 {
+  font-family: var(--serif);
+  font-size: 36px;
+  line-height: 1.28;
+  letter-spacing: 0.15em;
+  color: var(--text);
+}
+.brand h1 span {
+  font-size: 17px;
+  color: var(--gold);
+  vertical-align: top;
+  margin-left: -15px;
+}
+.brand small {
+  font: 600 11px Georgia;
+  color: var(--green);
+  letter-spacing: 0.2em;
+}
+.launchCopy {
+  flex: 1;
+  min-width: 0;
+}
+.launchCopy h2 {
+  font-size: 21px;
+  letter-spacing: 0.04em;
+}
+.status {
+  font-size: 13px;
+  height: 32px;
+  color: var(--muted);
+  margin-top: 4px;
+  gap: 5px;
+}
+.status button {
+  padding: 5px;
+  font-size: 12px;
+  gap: 4px;
+}
+.status button svg {
+  width: 14px;
+}
+.dot {
+  background: #b3a7c3;
+  margin-left: 4px;
+}
+.launchBtn.primary {
+  font-size: 16px;
+  height: 55px;
+  min-width: 228px;
+  border-radius: 30px;
+  gap: 18px;
+  letter-spacing: 0.04em;
+}
+.launchBtn svg {
+  width: 19px;
+  height: 19px;
+}
+.launchPanel .warn {
+  margin: -10px 0 8px;
+}
+.utilities {
+  height: 68px;
+  border-top: 1px dashed color-mix(in srgb, var(--green) 24%, transparent);
+  font-size: 13px;
+  color: var(--muted);
+  gap: 12px;
+}
+.utilities button {
+  gap: 8px;
+}
+.utilities svg {
+  color: var(--green);
+}
+/* Welcome and room rail */
+.rooms {
+  background: var(--surface);
+  padding: 24px 16px 15px;
+  gap: 17px;
+  width: 250px;
+}
+.rooms h2 {
+  font-size: 22px;
+}
+.rooms .tile {
+  border-radius: 11px;
+}
+.rooms .find {
+  background: var(--soft);
+  border: 1px solid transparent;
+}
+.rooms .find:focus-within {
+  border-color: var(--glow);
+}
+.rooms .find input {
+  font-size: 13px;
+  background: none;
+}
+.roomHint {
+  margin-top: 33px;
+  gap: 0;
+  font-size: 13px;
+}
+.roomList {
+  padding: 3px 2px;
+}
+.roomRow {
+  border-radius: 16px;
+  padding: 14px 11px;
+}
+.roomRow.selected {
+  background: var(--accent);
+}
+.albumLink {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 16px 10px;
+  margin-top: auto;
+  flex: none;
+  background: linear-gradient(135deg, var(--soft), var(--accent));
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.duo {
+  display: flex;
+}
+.duo .face:first-child {
+  transform: rotate(-10deg);
+  transition: transform 0.18s;
+}
+.duo .face + .face {
+  transform: translateY(5px) rotate(7deg);
+  margin-left: -14px;
+}
+.albumLink:hover .duo .face:first-child {
+  transform: translateY(-4px) rotate(-16deg);
+}
+.albumLink div {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.albumLink small {
+  font-size: 11px;
+}
+.albumLink svg {
+  color: var(--green);
+}
+.welcome {
+  flex: 1;
+  min-width: 0;
+  isolation: isolate;
+  position: relative;
+  background: var(--soft);
+  display: grid;
+  place-items: center;
+  padding: clamp(20px, 3.7vw, 82px);
+  overflow: auto;
+}
+.welcome:before {
+  opacity: 0.23;
+  background-size: 520px;
+}
+.invitation {
+  width: 100%;
+  max-width: min(1450px, 129vh);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow:
+    0 15px 44px #4a306a13,
+    0 3px 10px #7355980a;
+  border-radius: 29px;
+  overflow: hidden;
+  padding: 10px;
+}
+.invitation .sceneBanner {
+  border-radius: 21px;
+}
+.invitation .sceneBanner > .sceneArt {
+  max-height: 49vh;
+}
+.intro {
+  text-align: center;
+  padding: clamp(20px, 3.6vh, 50px) clamp(8px, 2vw, 44px) clamp(11px, 2.7vh, 36px);
+}
+.intro h1 {
+  font-family: var(--serif);
+  font-weight: 650;
+  font-size: clamp(24px, 2.1vw, 38px);
+  letter-spacing: 0.09em;
+}
+.intro h1 span {
+  font-size: 0.72em;
+  color: var(--gold);
+  vertical-align: middle;
+}
+.intro p {
+  font-size: 14px;
+  margin: 5px 0 clamp(18px, 3vh, 42px);
+  letter-spacing: 0.02em;
+}
+.steps {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: clamp(9px, 1.3vw, 24px);
+}
+.steps button {
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  gap: clamp(8px, 1vw, 18px);
+  border: 1px solid var(--line);
+  padding: clamp(10px, 1.05vw, 19px);
+  background: var(--soft);
+  border-radius: 17px;
+}
+.steps button:disabled {
+  opacity: 0.76;
+}
+.steps button.current,
+.steps button:hover:enabled {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--glow) 55%, transparent);
+  box-shadow: var(--shade);
+  color: var(--green);
+}
+.steps button:hover:enabled {
+  transform: translateY(-3px);
+}
+.steps button div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.steps button small {
+  font-size: 12px;
+}
+.steps button b {
+  font-size: 15px;
+}
+.steps button svg {
+  margin-left: auto;
+  width: 16px;
+}
+.steps button.current svg {
+  color: var(--green);
+}
+/* The gallery and individual expressions */
+.album {
+  max-width: 1260px;
+}
+.album .sceneBanner {
+  border-radius: 22px;
+  box-shadow: var(--shade);
+}
+.album .sceneBanner > .sceneArt {
+  max-height: 43vh;
+}
+.albumBar,
+.sceneOptions,
+.expressions,
+.roster {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.albumBar {
+  padding: 19px 0 28px;
+}
+.albumBar button {
+  border-radius: 22px;
+  padding: 5px 14px;
+}
+.albumBar button:not(.chosen) {
+  background: var(--soft);
+}
+.album h3 small {
+  font-size: 13px;
+  margin-left: 5px;
+}
+.roster {
+  flex-wrap: wrap;
+  gap: 13px;
+  padding: 22px 0;
+}
+.roster button,
+.expressions button {
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 10px 6px;
+  font-size: 12px;
+  min-width: 94px;
+}
+.roster button:hover .face,
+.expressions button:hover .face {
+  transform: translateY(-3px) rotate(-4deg);
+}
+.face {
+  transition: transform 0.25s;
+}
+.roster.selector {
+  gap: 7px;
+  padding: 14px 0;
+}
+.selector button {
+  min-width: 79px;
+  padding: 9px 5px 6px;
+}
+.selector button[aria-pressed="true"],
+.sceneOptions button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--green);
+  outline: 1px solid var(--glow);
+}
+.expressions {
+  margin-top: 7px;
+  border-top: 1px dashed var(--line);
+  padding-top: 18px;
+}
+.expressions button {
+  padding: 12px 18px;
+}
+.sceneOptions {
+  margin: 10px 0 17px;
+}
+.sceneOptions button {
+  padding: 5px;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  border: 1px solid var(--line);
+}
+.sceneOptions img {
+  width: 100%;
+  border-radius: 9px;
+}
+.sceneOptions b {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.sceneOptions svg {
+  width: 13px;
+}
+.roleOffer {
+  margin-top: 30px;
+  position: relative;
+  isolation: isolate;
+  text-align: center;
+  border-radius: 24px;
+  padding: 32px 22px 12px;
+  background: var(--soft);
+}
+.roleOffer:before {
+  opacity: 0.12;
+}
+.roleOffer p {
+  margin-top: 7px;
+}
+.roleOffer .roster {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  max-width: 670px;
+  margin: auto;
+}
