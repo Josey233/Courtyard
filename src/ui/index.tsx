@@ -22,6 +22,8 @@ import "./style.css"
 import "./storybook.css"
 import "./reading.css"
 import "./quality.css"
+import "./media.css"
+import { Playback } from "./audio"
 const pages = {
   聊天: Chat,
   角色: Characters,
@@ -102,6 +104,7 @@ function App() {
   return (
     <>
       <Frame />
+      <Playback />
       <main>
         <nav>
           <span className="navJewel" aria-hidden="true">

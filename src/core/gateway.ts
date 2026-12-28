@@ -62,7 +62,14 @@ export class Gateway {
       throw Error("Windows 无法解密，请重新填写此连接的凭据")
     }
   }
-  reserve(m: Profile, p: Provider, c: Context, job: Job, t: Prompt) {
+  reserve(
+    m: Profile,
+    p: Provider,
+    c: Context,
+    job: Job,
+    t: Prompt,
+    charge?: { price: string; units: number; round?: string; cap?: number },
+  ) {
     const s = this.db.settings,
       now = Date.now(),
       r = c.round
@@ -71,9 +78,22 @@ export class Gateway {
       month = all.filter((x) => x.time >= midnight(true))
     if (r && r.requests >= (r.requestCap || s.requests)) throw Error("已达回合请求限制")
     if (s.dayRequests && today.length >= s.dayRequests) throw Error("已达今日请求限制")
-    const input = job === "模型列表" ? 0 : tokens(JSON.stringify(encode(p, m, t, job).body))
-    const output = job === "向量" || job === "模型列表" ? 0 : m.max
-    const estimate = price(p, m, { input, output }, all)
+    const input = charge
+      ? 0
+      : job === "模型列表"
+        ? 0
+        : tokens(
+            JSON.stringify(encode(p, m, t, job).body, (key, val) =>
+              key === "image_url" || (key === "data" && typeof val === "string" && val.length > 4096)
+                ? "[图片]"
+                : val,
+            ),
+          ) +
+          t.history.filter((l) => l.image).length * 1024
+    const output = charge ? 0 : job === "向量" || job === "模型列表" ? 0 : m.max
+    const estimate = charge
+      ? { gross: Number(charge.price), cost: Number(charge.price), unknown: charge.price === "" }
+      : price(p, m, { input, output }, all)
     if (job === "模型列表") estimate.unknown = false
     const limit = (max: number, rows: Usage[], label: string) => {
       if (!max || job === "模型列表") return
@@ -87,6 +107,12 @@ export class Gateway {
       limit(
         r.costCap || s.roundCost,
         all.filter((x) => x.round === r.id),
+        "本回合",
+      )
+    if (charge?.round && !r)
+      limit(
+        charge.cap || s.roundCost,
+        all.filter((x) => x.round === charge.round),
         "本回合",
       )
     if (c.actor)
@@ -110,7 +136,8 @@ export class Gateway {
       actor: c.actor?.name || "",
       room: c.room?.id || "",
       roomName: c.room?.name || "",
-      round: r?.id || "",
+      round: r?.id || charge?.round || "",
+      ...(charge ? { units: charge.units } : {}),
       task: job,
       input,
       output,
@@ -167,8 +194,7 @@ export class Gateway {
             throw Error("已放弃临时调用 Flash")
         } else if (i) {
           const ms = waitMs || Math.min(5000, 300 * 2 ** i)
-          if (job === "聊天")
-            c.notifyWait?.(notice || "重试（" + i + "/" + p.retries + "）", Date.now() + ms)
+          if (job === "聊天") c.notifyWait?.(notice || "重试（" + i + "/" + p.retries + "）", Date.now() + ms)
           await delay(ms, undefined, { signal: c.signal })
           waitMs = 0
           notice = ""

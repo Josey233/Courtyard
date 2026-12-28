@@ -7,12 +7,45 @@ export async function mock(label: string) {
   const server = createServer(async (req, res) => {
     let data = ""
     for await (const b of req) data += b
-    const body = JSON.parse(data || "{}"),
+    const body = req.headers["content-type"]?.startsWith("multipart/")
+        ? { multipart: data }
+        : JSON.parse(data || "{}"),
       url = req.url!
     logs.push({ url, headers: req.headers, body })
     const json = (o: any) => {
       res.setHeader("Content-Type", "application/json")
       res.end(JSON.stringify(o))
+    }
+    const pixel =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    if (url.endsWith("/prompt")) return json({ prompt_id: "work" })
+    if (url.endsWith("/history/work"))
+      return json({ work: { outputs: { node: { images: [{ filename: "mock.png" }] } } } })
+    if (url.includes("/view?")) return res.end(Buffer.from(pixel, "base64"))
+    if (url.endsWith("/models/drawing:generateContent"))
+      return json({ candidates: [{ content: { parts: [{ inlineData: { data: pixel } }] } }] })
+    if (url.endsWith("/broken")) return json({ image: "AAA" })
+    if (url.endsWith("/tts") || url.includes("/text-to-speech/"))
+      return json({ audio: Buffer.alloc(512).toString("base64") })
+    if (
+      url.includes("/sdapi/v1/") ||
+      url.endsWith("/images/edits") ||
+      url.endsWith("/images/generations") ||
+      url.endsWith("/draw")
+    )
+      return json({
+        data: [
+          {
+            b64_json:
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          },
+        ],
+      })
+    if (url.endsWith("/audio/speech")) {
+      res.writeHead(200, { "content-type": "audio/pcm" })
+      res.write(Buffer.alloc(2401))
+      setTimeout(() => res.end(Buffer.alloc(93599)), 130)
+      return
     }
     if (url.endsWith("/models")) return json({ data: [{ id: "mock-a" }, { id: "mock-b" }] })
     if (url.endsWith("/embeddings"))

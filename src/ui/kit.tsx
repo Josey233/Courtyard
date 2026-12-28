@@ -7,6 +7,7 @@ declare global {
   interface Window {
     courtyard: {
       call: (op: string, a?: unknown) => Promise<any>
+      audio: (fn: (data: import("../media").AudioEvent) => void) => () => void
       listen: (cb: (k: string) => void) => () => void
     }
   }

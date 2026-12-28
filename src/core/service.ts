@@ -65,12 +65,14 @@ export class Service {
   }
   cancel() {
     this.scheduler.stop()
+    this.scheduler.media.stop()
     this.tests.forEach((x) => x.abort())
   }
   async close() {
     this.closing = true
     this.cancel()
     await Promise.allSettled([...this.pending])
+    await Promise.allSettled([...this.scheduler.media.pending])
     forgetVertex()
     this.db.close()
   }
@@ -247,6 +249,13 @@ export class Service {
   }
   remove(kind: Entities, key: string) {
     const db = this.db
+    if (
+      kind === "providers" &&
+      Object.values(this.scheduler.media.actors).some((c) =>
+        [c.image, c.voice].some((v) => v.enabled && v.provider === key),
+      )
+    )
+      throw Error("请先解除角色媒体连接")
     if (kind === "providers" && db.all("profiles").some((x) => x.provider === key))
       throw Error("请先删除或调整关联模型")
     if (
@@ -259,6 +268,11 @@ export class Service {
       throw Error("请先从聊天中移除成员。保留私聊的角色可直接禁言。")
     if (!["providers", "profiles", "characters", "memories"].includes(kind)) throw Error("不支持删除")
     if (kind === "providers") forgetVertex(key)
+    if (kind === "characters") {
+      this.scheduler.media.stop({ actor: key })
+      delete this.scheduler.media.actors[key]
+      db.set("mediaActors", this.scheduler.media.actors)
+    }
     db.remove(kind, key)
   }
   async test(pId: string, mId?: string, manual?: string) {
@@ -307,6 +321,7 @@ export class Service {
     if (!m) return
     if (text != null && m.author) throw Error("只能编辑自己的消息")
     this.scheduler.stop(m.room)
+    this.scheduler.media.stop({ message: key })
     db.transaction(() => {
       if (text == null) db.db.prepare("delete from messages where id=?").run(key)
       else db.write({ ...m, text: requireText(text, "消息") })
@@ -325,7 +340,7 @@ export class Service {
     const room = db.get("rooms", m.room)!
     const dest: Room = { ...room, id: id(), name: room.name + " · 分支", updated: Date.now() }
     if (dest.story?.id !== m.story) delete dest.story
-    if(dest.story) delete dest.story.gm
+    if (dest.story) delete dest.story.gm
     const ids = new Map<string, string>()
     db.transaction(() => {
       db.put("rooms", dest)

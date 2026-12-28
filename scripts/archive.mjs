@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 const stage = mkdtempSync(".work/package-")
-const name = "庭院-1.1.0-win-x64.zip"
+const name = "庭院-1.2.0-win-x64.zip"
 const folder = stage + "/庭院"
 mkdirSync(folder)
 if (
@@ -16,7 +16,10 @@ const files = execFileSync("tar.exe", ["-tf", ".work/runtime.zip"], { encoding: 
   .filter((x) => x && !x.endsWith("/") && x !== "resources/default_app.asar" && x !== "electron.exe")
 for (const file of files.concat("庭院.exe")) {
   if (file.includes("..") || file.startsWith("/") || file.includes(":")) throw Error("Unsafe path")
-  cpSync("运行/" + file, folder + "/" + file)
+  cpSync(
+    (process.env.COURTYARD_PREVIEW === "yes" ? ".work/visual-preview/" : "运行/") + file,
+    folder + "/" + file,
+  )
 }
 const app = folder + "/resources/app"
 mkdirSync(app + "/art/cards", { recursive: true })

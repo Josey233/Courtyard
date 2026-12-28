@@ -180,6 +180,7 @@ export const memoryDefaults = {
 }
 export type Memory = typeof memoryDefaults & { id: string; created: number; updated: number }
 export type Usage = {
+  units?: number
   id: string
   time: number
   provider: string
@@ -218,7 +219,7 @@ export type Round = {
   spoken: string[]
   errors: string[]
 }
-export type Line = { role: "assistant" | "user"; content: string }
+export type Line = { image?: string; role: "assistant" | "user"; content: string }
 export type Prompt = { system: string; history: Line[] }
 export type Records = {
   providers: Provider
@@ -232,6 +233,7 @@ export type Records = {
 export type Entities = keyof Records
 export type WaitClock = { kind: "retry" | "first"; at: number }
 export type Snapshot = {
+  media: import("./media").MediaView
   clocks: Record<string, WaitClock | undefined>
   settings: Settings
   providers: Provider[]

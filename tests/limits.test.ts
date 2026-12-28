@@ -26,11 +26,7 @@ test("Google 429 · distinguish quota and billing from short throttling and capa
     assert.equal(l.kind, kind, raw)
     assert.equal(l.retry, ["rate", "busy"].includes(kind))
   }
-  const limited = classifyLimit(
-    429,
-    JSON.stringify({ error: { details: [{ retryDelay: "16.5s" }] } }),
-    "12",
-  )
+  const limited = classifyLimit(429, JSON.stringify({ error: { details: [{ retryDelay: "16.5s" }] } }), "12")
   assert.equal(retryDelay(limited, 0), 16500)
   assert.ok(classifyLimit(429, "", new Date(Date.now() + 5000).toUTCString()).wait > 3000)
   assert.equal(classifyLimit(503, "").kind, "busy")

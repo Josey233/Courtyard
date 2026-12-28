@@ -32,6 +32,7 @@ import {
 } from "lucide-react"
 import { Avatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
 import type { Room, Character, Message, Round, WaitClock } from "../types"
+import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
 import { Banner, RoomCover, DecorPicker, sceneOf, Postcard, roomArt, Watermark } from "./art"
 import { Charm, Face } from "./portraits"
@@ -249,11 +250,13 @@ export function Chat({ ui }: { ui: UI }) {
 }
 function MessageItem({
   m,
+  voice,
   c,
   quoted,
   jump,
   action,
 }: {
+  voice: boolean
   m: Message
   c?: Character
   quoted?: Message
@@ -328,7 +331,17 @@ function MessageItem({
             <ChevronDown />
           </button>
         )}
+        {m.attachments
+          ?.filter((x) => x.kind === "image")
+          .map((x) => (
+            <MediaImage key={x.path} asset={x.path} />
+          ))}
         <div className="msgActions">
+          {voice && m.state === "done" && (
+            <button title="朗读或重播" onClick={() => call("mediaReplay", m.id)}>
+              <Volume2 />
+            </button>
+          )}
           {(
             [
               ["引用", Reply],
@@ -655,6 +668,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           )}
           {messages.map((m) => (
             <MessageItem
+              voice={!!ui.data.media.actors[m.author]?.voice.enabled}
               key={m.id}
               m={m}
               c={chars.find((c) => c.id === m.author)}
@@ -668,9 +682,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           <button
             className="down"
             title="回到最新消息"
-            onClick={() =>
-              scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })
-            }
+            onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })}
           >
             <ArrowDown />
           </button>
@@ -680,6 +692,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           (last.errors.length > 0 || last.state === "回合超时" || last.state === "异常退出") && (
             <div className="roundError">{last.errors.join(" · ") || last.state}</div>
           )}
+        <MediaStatus ui={ui} room={r.id} />
         <div className="composer">
           {(reply || edit) && (
             <div className="replyBox">
@@ -713,6 +726,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             <button title="提到成员" onClick={() => menu("提到成员")}>
               <AtSign />
             </button>
+            <RoomMedia ui={ui} room={r} />
             <button title="本回合设置" onClick={() => menu("本回合设置")}>
               <SlidersHorizontal />
               {only.length || quota !== ui.data.settings.replies ? quota + " 条" : ""}
@@ -909,12 +923,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                   </label>
                   <label>
                     最多请求次数
-                    <input
-                      type="number"
-                      min={1}
-                      value={requests}
-                      onChange={(e) => maxReq(+e.target.value)}
-                    />
+                    <input type="number" min={1} value={requests} onChange={(e) => maxReq(+e.target.value)} />
                   </label>
                   <label>
                     最高费用（必填）

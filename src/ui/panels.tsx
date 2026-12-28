@@ -463,7 +463,8 @@ export function UsagePage({ ui }: { ui: UI }) {
                 "输出",
                 "缓存",
                 "推理",
-                "首字 ms",
+                "媒体量",
+                "首字 / 首包 ms",
                 "总耗时均值 ms",
                 "成功率",
                 "预估费",
@@ -483,6 +484,20 @@ export function UsagePage({ ui }: { ui: UI }) {
                 {(["input", "output", "cached", "reasoning"] as const).map((v) => (
                   <td key={v}>{sum(a, v)}</td>
                 ))}
+                <td>
+                  {a.some((x) => x.units)
+                    ? [
+                        ["生图", "张"],
+                        ["语音", "字"],
+                      ]
+                        .map(([type, u]) => {
+                          const n = a.filter((x) => x.task === type).reduce((v, x) => v + (x.units || 0), 0)
+                          return n ? n + u : ""
+                        })
+                        .filter(Boolean)
+                        .join(" / ")
+                    : "—"}
+                </td>
                 <td>{Math.round(sum(a, "first") / a.length)}</td>
                 <td>{Math.round(sum(a, "latency") / a.length)}</td>
                 <td>{Math.round((100 * a.filter((x) => x.status === "成功").length) / a.length)}%</td>

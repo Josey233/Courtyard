@@ -10,13 +10,7 @@ import { QualityCenter } from "../src/core/quality"
 import { Service } from "../src/core/service"
 import { controlStory, replay, advance, newStory, opensStory, closesStory } from "../src/core/story"
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici"
-import {
-  providerDefaults,
-  profileDefaults,
-  charDefaults,
-  type Protocol,
-  memoryDefaults,
-} from "../src/types"
+import { providerDefaults, profileDefaults, charDefaults, type Protocol, memoryDefaults } from "../src/types"
 async function setup(t: TestContext) {
   mkdirSync(".work/tests", { recursive: true })
   const dir = mkdtempSync(".work/tests/case-")
@@ -534,4 +528,247 @@ test("GM 点名优先、拒绝复活、无效响应回退、切换连接停止�
   await run("继续", ["c1"])
   assert.equal(servers[2].logs.length, 0)
   assert.equal(servers[0].logs.length, 3)
+})
+
+import { normalizeCaps, mediaRoom, isImageRequest, withoutDraw } from "../src/media"
+import { segments, Clauses } from "../src/core/speech"
+import { encode } from "../src/core/protocol"
+import { WorkQueue } from "../src/core/mediaQueue"
+import { windowsVoice } from "../src/core/mediaTransport"
+const artKey = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+const caps = () => {
+  const c = normalizeCaps()
+  Object.assign(c.image, {
+    enabled: true,
+    provider: "p0",
+    adapter: "openai",
+    model: "drawing",
+    price: "0.04",
+    style: "水彩",
+  })
+  Object.assign(c.voice, {
+    enabled: true,
+    provider: "p0",
+    model: "speech",
+    adapter: "openai",
+    voice: "aria",
+    price: "0.1",
+  })
+  return c
+}
+test("媒体 · 分句不重读，跳过代码、动作、表格、链接和画图指令", () => {
+  const code = "\x60\x60\x60"
+  const s =
+    "（抬起头。）你好！**今天**下雨。\n" +
+    code +
+    "js\nconsole.log(42);\n" +
+    code +
+    "\n*点头*去散步吗？\n|语音|图片|\n|---|---|\n|是|否|\n[[DRAW:小猫]]"
+  const x = new Clauses(),
+    out: string[] = []
+  for (let i = 1; i < s.length; i++) out.push(...x.take(withoutDraw(s.slice(0, i))))
+  out.push(...x.take(withoutDraw(s), true))
+  assert.deepEqual(out, ["你好！", "今天下雨。", "去散步吗？"])
+  assert.deepEqual(segments("hello, world. hello"), ["hello, world.", "hello"])
+  assert.equal(isImageRequest("讨论画风"), false)
+  assert.equal(isImageRequest("不要画图"), false)
+  assert.equal(isImageRequest("请帮我画一张海报"), true)
+})
+test("媒体 · 配置独立，默认不调用，按需与自主作画，视觉只给已启用的角色", async (t) => {
+  const { sch, room, run, db, servers } = await setup(t),
+    media = sch.media
+  media.saveActor("c0", caps())
+  const vision = normalizeCaps()
+  vision.vision = true
+  media.saveActor("c1", vision)
+  await run("画一张", ["c0"])
+  assert.equal(servers[0].logs.length, 1)
+  media.saveRoom(room.id, { ...mediaRoom, mode: "按需" })
+  servers[0].state.answer = "画好了。[[DRAW:两只小猫]]"
+  await run("晚安", ["c0"])
+  assert.equal(servers[0].logs.length, 2)
+  const turn = await run("请画一张小猫", ["c0"])
+  assert.deepEqual(turn.errors, [])
+  const m = db.history(room.id).at(-1)!
+  assert.equal(m.text, "画好了。")
+  assert.ok(m.attachments?.[0])
+  assert.equal(servers[0].logs.at(-1)?.body.prompt, "两只小猫\n水彩")
+  assert.equal(db.usages().find((u) => u.task === "生图")?.cost, 0.04)
+  await run("你看见了什么", ["c1"])
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /inlineData.*iVBOR/)
+  await run("图片呢", ["c2"])
+  assert.doesNotMatch(JSON.stringify(servers[2].logs.at(-1)!.body), /iVBOR/)
+  media.saveRoom(room.id, { ...mediaRoom, mode: "自主" })
+  await run("继续", ["c0"])
+  assert.equal(db.usages().filter((u) => u.task === "生图").length, 2)
+  const r = db.get("rooms", room.id)!
+  controlStory(db, r, "start")
+  await run("新的一局", ["c1"])
+  assert.doesNotMatch(JSON.stringify(servers[1].logs.at(-1)!.body), /iVBOR/)
+})
+test("媒体 · 离场期间的图片隔离，引用可见图片，多协议视觉编码", async (t) => {
+  const { sch, db, run, room, servers } = await setup(t)
+  const cfg = caps()
+  cfg.vision = true
+  sch.media.saveActor("c1", cfg)
+  controlStory(db, room, "start")
+  const path = sch.media.storeAsset("data:image/png;base64," + artKey, "image")
+  const image = db.write({
+    id: id(),
+    state: "done",
+    room: room.id,
+    story: room.story?.id,
+    round: "r",
+    name: "甲",
+    author: "c0",
+    text: "画",
+    time: Date.now(),
+    audience: ["c0"],
+    attachments: [{ kind: "image", path }],
+  })
+  await sch.run(room.id, { text: "看看", reply: image.id, only: ["c1"] })
+  assert.doesNotMatch(JSON.stringify(servers[1].logs[0].body), /iVBOR/)
+  db.write({ ...image, audience: ["c1"] })
+  await sch.run(room.id, { text: "看看", reply: image.id, only: ["c1"] })
+  assert.match(JSON.stringify(servers[1].logs.at(-1)?.body), /iVBOR/)
+  for (const protocol of ["gemini", "claude", "responses", "chat", "vertex", "compatible"] as const) {
+    const p = { ...db.get("providers", "p0")!, protocol }
+    const m = db.get("profiles", "m0")!
+    const body = encode(
+      p,
+      m,
+      { system: "test", history: [{ role: "user", content: "ok", image: sch.media.asset(path, "image") }] },
+      "聊天",
+    ).body
+    assert.match(JSON.stringify(body), /iVBOR/)
+  }
+})
+test("媒体 · 首句在文本结束前送出，原生流、语音缓存、静音与重播", async (t) => {
+  const { sch, room, db, run, servers } = await setup(t)
+  const media = sch.media,
+    events: any[] = []
+  media.emit = (e) => {
+    events.push({ ...e, writing: db.message(e.message)?.state })
+  }
+  media.saveActor("c0", caps())
+  media.saveRoom(room.id, { ...mediaRoom, auto: true })
+  servers[0].state.answer = "嗨。你好。"
+  servers[0].state.delay = 220
+  await run("hi", ["c0"])
+  await Promise.all([...media.pending])
+  const m = db.history(room.id).at(-1)!
+  const parts = events.filter((e) => e.type === "part")
+  assert.ok(parts.length >= 4)
+  assert.equal(
+    parts.reduce((n, e) => n + e.bytes.length, 0),
+    192000,
+  )
+  assert.equal(parts[0].writing, "writing")
+  assert.equal(parts[0].bytes.length, 2401)
+  assert.deepEqual(
+    servers[0].logs.filter((x) => x.url.endsWith("speech")).map((x) => x.body.input),
+    ["嗨。", "你好。"],
+  )
+  assert.equal(db.usages().filter((x) => x.task === "语音").length, 2)
+  media.replay(m.id)
+  await Promise.all([...media.pending])
+  assert.equal(events.filter((x) => x.type === "end").length, 4)
+  assert.equal(db.usages().filter((x) => x.task === "语音").length, 2)
+  media.saveRoom(room.id, { ...mediaRoom, auto: true, quiet: ["c0"] })
+  assert.throws(() => media.replay(m.id), /静音/)
+  await run("hi", ["c0"])
+  assert.equal(db.usages().filter((x) => x.task === "语音").length, 2)
+  assert.equal(media.prune(), 0)
+})
+test("媒体 · 显存并发、排队取消与拒绝超额", async () => {
+  const q = new WorkQueue(() => ({ vram: 2048, parallel: 2, voiceLimit: 4, cacheMB: 0 }))
+  const a = new AbortController(),
+    b = new AbortController(),
+    spec = { priority: 1, id: "x", weight: 1600, limit: 2, lane: "a", signal: a.signal }
+  const order: string[] = []
+  const first = q.run(spec, async () => {
+    order.push("start")
+    await delay(80)
+    order.push("end")
+  })
+  const second = q.run({ ...spec, signal: b.signal }, async () => order.push("cancelled"))
+  const third = q.run(spec, async () => order.push("third"))
+  const cloud = q.run({ ...spec, weight: 0 }, async () => order.push("cloud"))
+  b.abort()
+  await assert.rejects(second)
+  await assert.rejects(
+    q.run({ ...spec, weight: 3000 }, async () => {}),
+    /显存/,
+  )
+  await Promise.all([first, third, cloud])
+  assert.deepEqual(order, ["start", "cloud", "end", "third"])
+})
+test("媒体 · 自定义模板、价格限制、每日次数与关闭时取消", async (t) => {
+  const { sch, room, db, servers } = await setup(t)
+  const media = sch.media,
+    v = caps()
+  Object.assign(v.image, {
+    adapter: "custom",
+    path: "/draw",
+    params: '{"prompt":"{{prompt}}","w":"{{width}}"}',
+    daily: 1,
+  })
+  db.configure({ dayCost: 0.01 })
+  await assert.rejects(media.test("c0", "image", v), /预算/)
+  db.configure({ dayCost: 1 })
+  await media.test("c0", "image", v)
+  assert.equal(servers[0].logs.at(-1)?.body.w, 1024)
+  await assert.rejects(media.test("c0", "image", v), /次数/)
+  assert.throws(
+    () => media.saveActor("c0", { ...v, image: { ...v.image, path: "https://example.com" } }),
+    /路径/,
+  )
+  const trial = media.test("c0", "voice", v)
+  await delay(25)
+  media.stop()
+  await assert.rejects(trial)
+  assert.equal(media.jobs.size, 0)
+  assert.equal(db.usages().filter((x) => x.status === "已取消").length, 1)
+  assert.ok(!JSON.stringify(media.view).includes("fake-"))
+})
+
+test("媒体 · 参考图、工作流和多协议接口的请求与返回格式", async (t) => {
+  const { sch, servers, db } = await setup(t)
+  const m = sch.media,
+    v = caps(),
+    logs = servers[0].logs
+  const key = m.storeAsset("data:image/png;base64," + artKey, "image", true)
+  v.image.ref = key
+  assert.ok(!db.meta("asset:image:" + key))
+  m.saveActor("c0", v)
+  assert.ok(db.meta("asset:image:" + key))
+  for (const adapter of ["openai", "silicon", "sd", "gemini", "comfy"]) {
+    Object.assign(v.image, {
+      adapter,
+      params: adapter === "comfy" ? '{"node":{"inputs":{"text":"{{prompt}}","image":"{{base64}}"}}}' : "",
+    })
+    assert.equal(await m.test("c0", "image", v), key)
+    const last = logs.at(-1)!
+    if (adapter === "openai") assert.match(last.body.multipart, /name="image"/)
+    if (adapter === "silicon") assert.equal(last.body.image_size, "1024x1024")
+    if (adapter === "sd") assert.equal(last.body.init_images[0], artKey)
+    if (adapter === "gemini") assert.equal(last.body.contents[0].parts[1].inlineData.data, artKey)
+    if (adapter === "comfy") assert.equal(logs.at(-3)!.body.prompt.node.inputs.image, artKey)
+  }
+  Object.assign(v.image, { adapter: "custom", params: "", path: "/broken" })
+  await assert.rejects(m.test("c0", "image", v), /图片格式/)
+  for (const adapter of ["eleven", "sovits", "fish", "custom"]) {
+    Object.assign(v.voice, {
+      adapter,
+      reference: "sample.wav",
+      path: "/tts",
+      params: adapter === "custom" ? '{"line":"{{text}}"}' : "",
+    })
+    await m.test("c0", "voice", v)
+    const last = logs.at(-1)!
+    if (adapter === "eleven") assert.match(last.url, /aria\/stream/)
+    if (adapter === "sovits") assert.equal(last.body.ref_audio_path, "sample.wav")
+    if (adapter === "fish") assert.equal(last.body.reference_id, "aria")
+    if (adapter === "custom") assert.match(last.body.line, /你好/)
+  }
 })

@@ -3,7 +3,8 @@ import { classifyLimit, type Limit } from "./limits"
 import { fetch, ProxyAgent } from "undici"
 import type { Provider, Profile, Secret, Prompt } from "../types"
 export type Meter = { input?: number; output?: number; cached?: number; reasoning?: number }
-export type Job = "聊天" | "调度" | "摘要" | "提取" | "向量" | "测试" | "模型列表" | "质量检测" | "主持"
+export type Job =
+  "聊天" | "调度" | "摘要" | "提取" | "向量" | "测试" | "模型列表" | "质量检测" | "主持" | "生图" | "语音"
 export class RemoteError extends Error {
   constructor(
     msg: string,
@@ -36,13 +37,12 @@ export function jsonMap(s: string) {
   if (!o || Array.isArray(o) || typeof o !== "object") throw Error("需要 JSON 对象")
   return o
 }
-function headers(p: Provider, s: Secret) {
+export function headers(p: Provider, s: Secret) {
   const h: Record<string, string> = { "content-type": "application/json" }
   if (p.protocol === "claude") h["anthropic-version"] = "2023-06-01"
   const auth =
     p.auth === "auto"
-      ? ({ gemini: "x-goog-api-key", claude: "x-api-key" } as Record<string, string>)[p.protocol] ||
-        "bearer"
+      ? ({ gemini: "x-goog-api-key", claude: "x-api-key" } as Record<string, string>)[p.protocol] || "bearer"
       : p.auth
   if (auth !== "none" && s.key) {
     if (auth === "bearer") h.authorization = "Bearer " + s.key
@@ -113,7 +113,26 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
         throw Error("扩展参数不可覆盖身份、密钥、模型或消息结构")
       args[k] = v
     }
-  const history = t.history.length ? t.history : [{ role: "user", content: "请接话。" }]
+  const history: typeof t.history = t.history.length ? t.history : [{ role: "user", content: "请接话。" }]
+  const split = (image: string) => ({
+    mimeType: image.slice(5, image.indexOf(";")),
+    data: image.slice(image.indexOf(",") + 1),
+  })
+  const messages = history.map((l) => {
+    if (!l.image) return l
+    const { mimeType, data } = split(l.image)
+    return {
+      role: l.role,
+      content: [
+        { type: r ? "input_text" : "text", text: l.content },
+        a
+          ? { type: "image", source: { type: "base64", media_type: mimeType, data } }
+          : r
+            ? { type: "input_image", image_url: l.image }
+            : { type: "image_url", image_url: { url: l.image } },
+      ],
+    }
+  })
   if (g)
     return {
       path: modelPath + (stream ? ":streamGenerateContent?alt=sse" : ":generateContent"),
@@ -121,21 +140,21 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
         systemInstruction: { parts: [{ text: t.system }] },
         contents: history.map((l) => ({
           role: l.role === "assistant" ? "model" : "user",
-          parts: [{ text: l.content }],
+          parts: [{ text: l.content }, ...(l.image ? [{ inlineData: split(l.image) }] : [])],
         })),
         generationConfig: args,
       },
     }
-  if (a) return { path: "/messages", body: { model, stream, system: t.system, messages: history, ...args } }
+  if (a) return { path: "/messages", body: { model, stream, system: t.system, messages, ...args } }
   if (r)
     return {
       path: "/responses",
-      body: { model, stream, store: false, instructions: t.system, input: history, ...args },
+      body: { model, stream, store: false, instructions: t.system, input: messages, ...args },
     }
   if (stream && cap("usage")) args.stream_options = { include_usage: true }
   return {
     path: "/chat/completions",
-    body: { model, stream, messages: [{ role: "system", content: t.system }, ...history], ...args },
+    body: { model, stream, messages: [{ role: "system", content: t.system }, ...messages], ...args },
   }
 }
 function parse(e: any, u: Meter, google = false): string {

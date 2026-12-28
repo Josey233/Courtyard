@@ -1,14 +1,6 @@
 import { generateKeyPairSync } from "node:crypto"
 import { _electron as electron, type Page } from "playwright-core"
-import {
-  mkdirSync,
-  cpSync,
-  existsSync,
-  readFileSync,
-  mkdtempSync,
-  writeFileSync,
-  readdirSync,
-} from "node:fs"
+import { mkdirSync, cpSync, existsSync, readFileSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { mock } from "./mock"
 import assert from "node:assert/strict"
@@ -46,8 +38,7 @@ async function main() {
   const button = (name: string) => p.getByRole("button", { name, exact: true }).first().click()
   const label = (s: string) =>
     p.locator("dialog label").filter({ hasText: s }).first().locator("input,textarea,select").first()
-  const cmd = (op: string, a?: any) =>
-    p.evaluate(([op, a]) => (window as any).courtyard.call(op, a), [op, a])
+  const cmd = (op: string, a?: any) => p.evaluate(([op, a]) => (window as any).courtyard.call(op, a), [op, a])
   const wait = (s: string) => p.getByText(s, { exact: true }).first().waitFor({ timeout: 6000 })
   async function enter() {
     p.setDefaultTimeout(5000)
@@ -57,8 +48,7 @@ async function main() {
     await snap(
       "launcher-" +
         (process.argv[2] || "1") +
-        (p === app.windows()[0] &&
-        (await p.evaluate(() => document.documentElement.dataset.theme)) === "深色"
+        (p === app.windows()[0] && (await p.evaluate(() => document.documentElement.dataset.theme)) === "深色"
           ? "-dark"
           : ""),
     )
@@ -305,6 +295,56 @@ async function main() {
     await button("结束游戏")
     await p.locator(".storyStrip").waitFor({ state: "detached" })
     console.log("Story controls, presence and exit OK")
+    {
+      const q = p.locator("dialog").last()
+      await button("角色")
+      await p.locator(".line").filter({ hasText: "西窗" }).getByTitle("角色能力").click()
+      await p.getByLabel("允许这个角色画图").check()
+      await label("服务连接").selectOption({ index: 1 })
+      await label("模型 ID").fill("image-model")
+      await snap("media-image")
+      await button("语音 · 关")
+      await p.getByLabel("允许朗读这个角色的回复").check()
+      await label("语音接口").selectOption("openai")
+      await label("服务连接").selectOption({ index: 1 })
+      await label("模型 ID").fill("test-audio")
+      await snap("media-voice")
+      await button("保存")
+      await q.waitFor({ state: "detached" })
+      await button("聊天")
+      await p.getByTitle("图像与语音", { exact: true }).click()
+      await button("仅明确要求")
+      await p.getByRole("button", { name: "仅明确要求", pressed: true }).waitFor()
+      await p.getByLabel("自动朗读", { exact: true }).click()
+      await p.getByLabel("自动朗读", { exact: true }).isChecked()
+      await pause(200)
+      assert.ok(await q.locator(".visionChoice small").first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+      await snap("media-mode")
+      await q.getByTitle("关闭", { exact: true }).click()
+      servers[0].state.answer = "好。给你看。[[DRAW:杯子]]"
+      await p.locator(".composer textarea").fill("@西窗 帮我画一张杯子")
+      await p.locator(".composer textarea").press("Enter")
+      await p.getByTitle("暂停播放").click()
+      await p.getByTitle("继续播放").waitFor()
+      await p.locator(".bubble + .drawn img, .drawn img").first().waitFor()
+      await p
+        .locator(".drawn img")
+        .first()
+        .evaluate((img: HTMLImageElement) => img.decode())
+      await snap("media-chat")
+      await p.getByTitle("继续播放").click()
+      await p.getByTitle("跳过这条").click()
+      await p.getByTitle("朗读或重播").last().click()
+      await p.getByTitle("停止全部朗读").click()
+      await p.getByTitle("图像与语音", { exact: true }).click()
+      await q.locator(".mediaTabs button").first().click()
+      await pause(150)
+      await p.getByLabel("自动朗读", { exact: true }).click()
+      await pause(150)
+      await q.getByTitle("关闭", { exact: true }).click()
+      servers[0].state.answer = "回到普通聊天。"
+      console.log("Media role settings, image generation, playback pause/skip/replay OK")
+    }
     await button("记忆")
     await wait("@西窗 记住我喜欢红茶，周末喝点什么")
     await snap("memory")
@@ -341,7 +381,12 @@ async function main() {
     p = await next
     p.setDefaultTimeout(5500)
     await wait(servers[1].state.answer)
-    assert.equal((await cmd("history", { key: state.rooms[0].id, count: 20 })).value.messages.length, 3)
+    const restored = (await cmd("history", { key: state.rooms[0].id, count: 20 })).value.messages
+    assert.equal(restored.length, 5)
+    {
+      const key = restored.at(-1).attachments[0].path
+      assert.match((await cmd("mediaAsset", { key, kind: "image" })).value, /^data:image\/png/)
+    }
     console.log("Verified SQLite backup, no clear secret, restore OK")
     await app.evaluate(({ dialog }, folder) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
@@ -426,9 +471,7 @@ async function main() {
     await p.locator("dialog").waitFor({ state: "detached" })
     const vertex = (await cmd("state")).value
     assert.ok(
-      vertex.providers.find(
-        (x: any) => x.protocol === "vertex" && x.secured && x.project === "demo-vertex",
-      ),
+      vertex.providers.find((x: any) => x.protocol === "vertex" && x.secured && x.project === "demo-vertex"),
     )
     assert.ok(!JSON.stringify(vertex).includes("PRIVATE KEY"))
     assert.equal(

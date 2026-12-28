@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { CapButton } from "./mediaUI"
 import { PortraitSelector } from "./art"
 import { Face, residents } from "./portraits"
 import {
@@ -179,11 +180,7 @@ function ConnectionFields({ v, set }: { v: any; set: (v: any) => void }) {
                       if (file.size > 65536) throw Error()
                       const raw = await file.text(),
                         a = JSON.parse(raw)
-                      if (
-                        a.type !== "service_account" ||
-                        !a.private_key ||
-                        typeof a.project_id !== "string"
-                      )
+                      if (a.type !== "service_account" || !a.private_key || typeof a.project_id !== "string")
                         throw Error()
                       set((prev: any) =>
                         prev.protocol === "vertex" && prev.vertexMode === "account"
@@ -520,11 +517,7 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
         ) : (
           <>
             {f("text", "记忆内容", "area")}
-            {f(
-              "kind",
-              "类别",
-              opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"),
-            )}
+            {f("kind", "类别", opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"))}
             {f(
               "truth",
               "信息性质",
@@ -609,6 +602,7 @@ export function Connections({ ui }: { ui: UI }) {
   return (
     <div className="page">
       <Header title="连接与模型" desc="每个连接单独保存凭据，可以创建多个模型配置。">
+        <CapButton ui={ui} />
         <button className="primary" onClick={() => ui.open("providers")}>
           <Plus />
           添加连接
@@ -706,13 +700,11 @@ export function Characters({ ui }: { ui: UI }) {
             </h3>
             <p>{c.bio || c.persona || "未填写简介"}</p>
           </div>
+          <CapButton ui={ui} id={c.id} />
           <button title="导出角色卡" onClick={() => call("export", { kind: "card", key: c.id })}>
             <FileDown />
           </button>
-          <button
-            className="outline"
-            onClick={() => ui.open("rooms", { members: [c.id], kind: "private" })}
-          >
+          <button className="outline" onClick={() => ui.open("rooms", { members: [c.id], kind: "private" })}>
             私聊
           </button>
           <Actions ui={ui} kind="characters" v={c} />

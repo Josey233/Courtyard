@@ -1,3 +1,6 @@
+import { MediaEngine } from "./mediaEngine"
+import { Clauses } from "./speech"
+import { drawTag, rejectsImage, isImageRequest, withoutDraw } from "../media"
 import { gmRequest, parsePlan } from "./gm"
 import { bind, type Character, type Message, type Room, type Round, type WaitClock } from "../types"
 import { id, Store, terms } from "./db"
@@ -42,9 +45,7 @@ function addressees(members: Character[], text: string) {
     .filter((x) => x.name)
     .sort((a, b) => b.name.length - a.name.length)
   const ids = new Set<string>()
-  const source = text.replace(/「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) =>
-    " ".repeat(s.length),
-  )
+  const source = text.replace(/「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) => " ".repeat(s.length))
   const start = /(?:[\s，,。！？!?、；;：:]|请|让|叫|轮到)$/u
   const command =
     /^\s*[,，:：、]?\s*(?:你|请|快|先|来|走(?!了)|跟(?:着|上|我)|别|去(?!了)|上前|退|留|站|看(?!见|到)|帮|回答|回复|说说|负责|听我|怎么想|觉得呢|在吗|[?？!！]|$)/u
@@ -104,6 +105,7 @@ function visible(text: string, others: string[]) {
 }
 export class Scheduler {
   live = new Map<string, Live>()
+  media: MediaEngine
   memory: MemoryEngine
   debug = new Map<string, unknown>()
   constructor(
@@ -112,11 +114,13 @@ export class Scheduler {
     public change: (room: string) => void = () => {},
   ) {
     this.memory = new MemoryEngine(db, api)
+    this.media = new MediaEngine(db, api, change)
   }
   stop(room?: string, reason = "已中断") {
     for (const [key, l] of this.live)
       if (!room || room === key) {
         l.control.abort()
+        this.media.stop({ room: key })
         if (l.current?.text) this.db.write({ ...l.current, state: "partial" })
         this.finish(l, reason)
       }
@@ -134,8 +138,7 @@ export class Scheduler {
       s = this.db.settings
     if (!room) throw Error("找不到聊天")
     const redo = action.redo ? this.db.message(action.redo) : null
-    if (action.redo && (!redo?.author || redo.ruling || redo.room !== key))
-      throw Error("无法重新生成此消息")
+    if (action.redo && (!redo?.author || redo.ruling || redo.room !== key)) throw Error("无法重新生成此消息")
     if (redo && (!inStory(room, redo) || redo.excluded)) throw Error("不能重新生成其他场景或剧情外的消息")
     if (action.reply && this.db.message(action.reply)?.room !== key) throw Error("引用不属于当前聊天")
     this.stop(key)
@@ -318,6 +321,14 @@ export class Scheduler {
             : "没有可用成员，请检查禁言、连接和角色绑定",
         )
       if (mode && members.length < 2) throw Error("讨论需要至少两位可用成员")
+      let drew = false
+      const requested = !!trigger && !mode && isImageRequest(text)
+      if (
+        requested &&
+        this.media.room(key).mode !== "关闭" &&
+        !members.some((c) => this.media.actors[c.id]?.image.enabled)
+      )
+        round.errors.push("当前发言人还未启用生图，请在角色能力里配置")
       const tried = new Map<string, number>()
       let replyTo = trigger?.id || redo?.reply || last?.id
       while (round.left > 0 && round.requests < requestCap) {
@@ -333,7 +344,17 @@ export class Scheduler {
                 (planned || independent || (autoDirected && !relay) ? 1 : mode ? limit : s.each) &&
               (s.consecutive || round.spoken.at(-1) !== c.id),
           )
-          .map((c) => score(c, text, latest, previous, quoted))
+          .map((c) => {
+            const x = score(c, text, latest, previous, quoted)
+            if (
+              requested &&
+              !drew &&
+              this.media.room(key).mode !== "关闭" &&
+              this.media.actors[c.id]?.image.enabled
+            )
+              x.rank += 500
+            return x
+          })
           .sort((a, b) =>
             planned
               ? only!.indexOf(a.c.id) - only!.indexOf(b.c.id)
@@ -434,6 +455,26 @@ export class Scheduler {
           state: "writing",
         }
         let buffer = ""
+        const cfg = this.media.actors[c.id]
+        const policy = this.media.room(key)
+        const art =
+          cfg?.image.enabled &&
+          !drew &&
+          !redo &&
+          !mode &&
+          trigger &&
+          !rejectsImage(text) &&
+          policy.mode !== "关闭" &&
+          (requested || policy.mode === "自主")
+        const clauses = new Clauses()
+        let spoken = 0
+        const narrate = (s: string, done = false) => {
+          if (!this.media.canTalk(draft) || redo) return
+          for (const part of clauses.take(s, done)) {
+            if (++spoken > this.media.limits.voiceLimit) break
+            void this.media.say(c, draft, part, cfg, signal)
+          }
+        }
         const others = room.members
           .filter((x) => x !== c.id)
           .map((k) => this.db.get("characters", k)?.name || "")
@@ -441,16 +482,29 @@ export class Scheduler {
         try {
           const detail = await context(this.db, this.memory, who, m, redo?.id, independent)
           check()
-          if (s.debug)
+          if (art)
+            detail.prompt.system +=
+              "\n" +
+              (requested ? "用户已明确要求作画，简短回应并" : "只有确实有必要插图时才") +
+              "在最后单独写 [[DRAW:画面描述]]，只描述可见画面，不放私密信息。这个标记会实际调用绘图服务。"
+          if (s.debug) {
+            const prompt = {
+              ...detail.prompt,
+              history: detail.prompt.history.map((x) =>
+                x.image ? { ...x, image: "data:image/png;base64,[已省略图片]" } : x,
+              ),
+            }
             this.debug.set(key, {
               角色: c.name,
               ...detail,
-              实际请求: encode(this.db.get("providers", m.provider)!, m, detail.prompt, "聊天").body,
+              prompt,
+              实际请求: encode(this.db.get("providers", m.provider)!, m, prompt, "聊天").body,
             })
+          }
           const answer = await this.api.call(m, who, "聊天", detail.prompt, (chunk) => {
             check()
             buffer += chunk
-            const content = visible(buffer, others)
+            const content = visible(art ? withoutDraw(buffer) : buffer, others)
             if (content.trim() && l.clock?.kind === "first") {
               draft.firstMs = Math.max(0, Date.now() - l.clock.at)
               l.clock = undefined
@@ -459,13 +513,18 @@ export class Scheduler {
             }
             if (content && !redo) {
               draft.text = content
+              narrate(content)
               l.current = draft
               this.db.write(draft)
               this.change(key)
             }
           })
           check()
-          const final = visible(answer, others).trim()
+          const idea = art ? answer.match(drawTag)?.[1]?.trim() : ""
+          const prompt = art ? idea || (requested ? text.replace(/^\/draw\s*/i, "") : "") : ""
+          const final =
+            visible(art ? withoutDraw(answer) : answer, others).trim() || (prompt ? "我来画一张。" : "")
+          if (final) narrate(final, true)
           if (final) {
             const message = { ...draft, text: final, state: "done" as const }
             if (redo) {
@@ -490,6 +549,19 @@ export class Scheduler {
               })
               last = message
             } else last = this.db.write(message)
+            if (prompt && this.media.room(key).mode === policy.mode) {
+              drew = true
+              l.who = c.name + " · 正在绘制"
+              l.clock = undefined
+              this.change(key)
+              try {
+                await this.media.attach(c, last, prompt, signal)
+              } catch (e) {
+                check()
+                round.errors.push(c.name + " · 生图：" + (e as Error).message)
+              }
+              check()
+            }
             previous.push(last)
             replyTo = last.id
             round.spoken.push(c.id)

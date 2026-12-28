@@ -93,6 +93,24 @@ export async function context(
   const seenHere = (x: Message) =>
     !x.excluded && inStory(r, x) && (!r.story || !x.audience || x.audience.includes(c.id))
   rows = rows.filter((x) => x.state === "done" && seenHere(x))
+  const visual = db.meta("mediaActors")?.[c.id]?.vision && room > 1400
+  const latestImage = visual
+    ? rows
+        .slice(-12)
+        .reverse()
+        .find((x) => x.author !== c.id && x.attachments?.some((a) => a.kind === "image"))
+    : undefined
+  const quotedImage = visual && latestQuote()
+  function latestQuote() {
+    const id = rows
+      .slice()
+      .reverse()
+      .find((x) => !x.author && x.round === ctx.round?.id)?.reply
+    const msg = id && db.message(id)
+    return msg && msg.room === r.id && seenHere(msg)
+      ? msg.attachments?.find((a) => a.kind === "image")?.path
+      : undefined
+  }
   const raw = (x: Message): Line => {
     const q = !x.author && x.reply && db.message(x.reply)
     const quote =
@@ -100,6 +118,15 @@ export async function context(
         ? "（引用 " + q.name + "：" + q.text.slice(0, 240) + "）\n"
         : ""
     return {
+      ...(visual &&
+      ((quotedImage && x.reply && !x.author && x.round === ctx.round?.id) ||
+        (!quotedImage && latestImage === x))
+        ? {
+            image: db.meta(
+              "asset:image:" + (quotedImage || x.attachments?.find((a) => a.kind === "image")?.path),
+            ),
+          }
+        : {}),
       role: x.author === c.id ? "assistant" : "user",
       content:
         quote +
@@ -110,7 +137,8 @@ export async function context(
             : x.author !== c.id
               ? "[群聊成员 " + x.name + "] "
               : "") +
-        x.text,
+        x.text +
+        (x.attachments?.some((a) => a.kind === "image") ? " [附图]" : ""),
     }
   }
   let recent = 0,
@@ -124,18 +152,20 @@ export async function context(
     userNow && current.length > 1 ? Math.min(tokens(raw(userNow).content) + 14, Math.floor(room * 0.4)) : 0
   for (const x of rows.slice().reverse()) {
     const line = raw(x),
-      n = tokens(line.content) + 14
+      n = tokens(line.content) + 14 + (line.image ? 1024 : 0)
     const max =
       x.round === turn
         ? room - (x.author ? keepUser : 0)
         : Math.min(room, s.recent * (s.contextMode === "长上下文" ? 2 : 1))
     if (recent + n > max) {
       if (x.round === turn && max - recent > 40) {
+        if (line.image && max - recent < 1100) delete line.image
         const prefix = x.author === c.id ? "" : x.author ? "[群聊成员 " + x.name + "] " : "[用户] "
-        line.content = prefix + trim(line.content, max - recent - 14 - tokens(prefix))
+        line.content =
+          prefix + trim(line.content, max - recent - 14 - tokens(prefix) - (line.image ? 1024 : 0))
         history.unshift(line)
         seen.add(x.id)
-        recent += tokens(line.content) + 14
+        recent += tokens(line.content) + 14 + (line.image ? 1024 : 0)
       }
       if (x.round === turn && keepUser && x.author) continue
       break

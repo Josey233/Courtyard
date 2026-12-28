@@ -22,6 +22,7 @@ import {
   constants,
 } from "node:fs"
 import { join, dirname } from "node:path"
+import { windowsVoice } from "./core/mediaTransport"
 import { Store, verify, stamp } from "./core/db"
 import { readTranscript, insertTranscript, type ImportRow } from "./core/import"
 import { Service } from "./core/service"
@@ -82,6 +83,7 @@ function changed(key = "") {
 function snapshot() {
   const db = svc?.db
   return {
+    media: svc?.scheduler.media.view,
     ready: !!svc && !svc.closing,
     version: app.getVersion(),
     path: dir,
@@ -199,6 +201,9 @@ async function start(open = true) {
       changed,
     )
     error = ""
+    svc.scheduler.media.emit = (event) => {
+      if (chat && !chat.isDestroyed()) chat.webContents.send("audio", event)
+    }
     log("服务已启动")
     changed()
     if (open) enter()
@@ -346,8 +351,37 @@ async function command(w: BrowserWindow, op: string, a: any) {
   }
   const s = svc
   if (!s || s.closing || busy) throw Error("服务未就绪")
-  const db = s.db
+  const db = s.db,
+    media = s.scheduler.media
   switch (op) {
+    case "capabilities":
+      return media.saveActor(a.key, a.value)
+    case "mediaRoom":
+      return media.saveRoom(a.key, a.value)
+    case "mediaLimits":
+      return media.configure(a)
+    case "mediaAsset":
+      return media.asset(a.key, a.kind)
+    case "mediaFile":
+      return media.storeAsset(a.data, a.kind, true)
+    case "mediaProbe":
+      return s.track(media.test(a.key, a.kind, a.value))
+    case "mediaStop":
+      if (a?.kind === "voice" && !a.message && !a.actor && !a.room && !a.id)
+        for (const l of s.scheduler.live.values()) if (l.current) media.block(l.current.id)
+      return media.stop(a || {})
+    case "mediaReplay":
+      return media.replay(a)
+    case "mediaDismiss":
+      media.errors = []
+      changed()
+      return
+    case "mediaClear":
+      if (media.jobs.size) throw Error("请先停止媒体任务")
+      return media.prune(0)
+    case "mediaVoices":
+      return s.track(windowsVoice(AbortSignal.timeout(12000)).then((b) => JSON.parse(b.toString())))
+
     case "save": {
       const key = await s.track(s.save(a.kind, a.value))
       changed()
@@ -372,13 +406,15 @@ async function command(w: BrowserWindow, op: string, a: any) {
     case "history":
       return s.history(a.key, a.count, a.anchor)
     case "story":
-      return s.story(a.key,a.op,a.actor,a.state)
+      return s.story(a.key, a.op, a.actor, a.state)
     case "send":
       s.track(s.scheduler.run(a.key, a.action)).catch(() => changed())
       return
     case "cancel":
-      if (a) s.scheduler.stop(a)
-      else s.cancel()
+      if (a) {
+        s.scheduler.stop(a)
+        media.stop({ room: a })
+      } else s.cancel()
       changed()
       return
     case "test":

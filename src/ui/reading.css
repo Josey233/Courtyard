@@ -1,19 +1,81 @@
 /* Chat stationery */
-.chatTitle .storyActive {background:var(--accent);color:var(--green)}
-.storyStrip,.storyIntro,.storyPanel .storyPerson,.storyStrip>div{display:flex;align-items:center;gap:9px}
-.storyStrip{background:var(--soft);border-bottom:1px solid var(--line);padding:6px 14px;position:relative;flex:none}
-.storyStrip>div{flex:1;overflow:auto;min-width:0}
-.storyStrip button{font-size:12px;padding:5px 9px;height:auto;color:var(--green);white-space:nowrap;flex:none}
-.storyStrip>div button{background:var(--surface);border:1px solid var(--line);border-radius:20px;color:var(--text)}
-.storyStrip svg{width:16px;height:16px}
-.storyPanel{display:grid;gap:14px}
-.storyIntro{background:var(--soft);padding:16px;border-radius:16px;gap:16px}
-.storyIntro svg{color:var(--green);width:38px;height:38px;flex:none}
-.storyIntro h3{margin-bottom:4px}
-.storyPanel p{font-size:13px;line-height:1.7}
-.storyPanel .storyPerson{flex-direction:row;gap:12px}
-.storyPerson select{margin-left:auto;width:145px}
-.storyPerson b{max-width:45%;overflow-wrap:anywhere}
+.chatTitle .storyActive {
+  background: var(--accent);
+  color: var(--green);
+}
+.storyStrip,
+.storyIntro,
+.storyPanel .storyPerson,
+.storyStrip > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.storyStrip {
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  padding: 6px 14px;
+  position: relative;
+  flex: none;
+}
+.storyStrip > div {
+  flex: 1;
+  overflow: auto;
+  min-width: 0;
+}
+.storyStrip button {
+  font-size: 12px;
+  padding: 5px 9px;
+  height: auto;
+  color: var(--green);
+  white-space: nowrap;
+  flex: none;
+}
+.storyStrip > div button {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--text);
+}
+.storyStrip svg {
+  width: 16px;
+  height: 16px;
+}
+.storyPanel {
+  display: grid;
+  gap: 14px;
+}
+.storyIntro {
+  background: var(--soft);
+  padding: 16px;
+  border-radius: 16px;
+  gap: 16px;
+}
+.storyIntro svg {
+  color: var(--green);
+  width: 38px;
+  height: 38px;
+  flex: none;
+}
+.storyIntro h3 {
+  margin-bottom: 4px;
+}
+.storyPanel p {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.storyPanel .storyPerson {
+  flex-direction: row;
+  gap: 12px;
+}
+.storyPerson select {
+  margin-left: auto;
+  width: 145px;
+}
+.storyPerson b {
+  max-width: 45%;
+  overflow-wrap: anywhere;
+}
 .conversation {
   background: var(--bg);
   isolation: isolate;
@@ -611,9 +673,51 @@ select:focus {
     animation: none !important;
   }
 }
-.gmPanel{display:grid;gap:10px;background:var(--soft);padding:14px;border-radius:14px;min-width:0;overflow-wrap:anywhere}
-.gmPanel label,.gmPanel select{min-width:0;max-width:100%}
-.gmPanel button{justify-self:end;background:var(--surface)}
-.gmIcon{display:grid;place-items:center;flex:none;width:36px;height:36px;color:var(--green);background:var(--soft);border:1px solid var(--line);border-radius:50%}
+.gmPanel {
+  display: grid;
+  gap: 10px;
+  background: var(--soft);
+  padding: 14px;
+  border-radius: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gmPanel label,
+.gmPanel select {
+  min-width: 0;
+  max-width: 100%;
+}
+.gmPanel button {
+  justify-self: end;
+  background: var(--surface);
+}
+.gmIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--green);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
 
-.artCredits{margin:20px 0;padding:14px 18px;border:1px solid var(--line);border-radius:16px;background:var(--soft);line-height:1.7;font-size:13px;overflow-wrap:anywhere}.artCredits summary{cursor:pointer;color:var(--green);font-weight:600}.artCredits p{margin:8px 0 0}
+.artCredits {
+  margin: 20px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--soft);
+  line-height: 1.7;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.artCredits summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 600;
+}
+.artCredits p {
+  margin: 8px 0 0;
+}

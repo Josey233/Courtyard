@@ -198,11 +198,7 @@ export function Album({ ui }: { ui: UI }) {
       </details>
       {index !== null && (
         <Modal wide title={cast[index].label} close={() => set(null)}>
-          <img
-            className="sheetArt"
-            alt={cast[index].label}
-            src={"art/cards/" + cast[index].file + ".jpg"}
-          />
+          <img className="sheetArt" alt={cast[index].label} src={"art/cards/" + cast[index].file + ".jpg"} />
           <div className="galleryFoot">
             <button title="上一位" onClick={() => set((index + cast.length - 1) % cast.length)}>
               <ArrowLeft />
