@@ -1,6 +1,6 @@
 {
   "name": "courtyard-desktop",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "description": "庭院 · 私人群聊",
   "main": "main.cjs",

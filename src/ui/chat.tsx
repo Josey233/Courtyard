@@ -479,12 +479,15 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     }
   }, [r.id, r.story?.id])
   const draftScene = useRef(r.story?.id)
+  // Only follow a real viewport resize when the reader was already at the end.
   useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = "0px"
-    el.style.height = Math.min(Math.max(52, el.scrollHeight), Math.min(228, window.innerHeight * 0.27)) + "px"
-  }, [input])
+    const el = scroll.current!
+    const resize = new ResizeObserver(() => {
+      if (bottom.current) el.scrollTop = el.scrollHeight
+    })
+    resize.observe(el)
+    return () => resize.disconnect()
+  }, [])
   function updateDraft(text: string) {
     type(text)
     if (edit) return
@@ -615,7 +618,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
         node.scrollIntoView({ block: anchor === view?.anchor || anchor === firstUnread ? "start" : "center" })
         node.animate([{ background: "var(--accent)" }, { background: "transparent" }], 1100)
         target("")
-        bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+        bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
         setAway(!bottom.current)
       } else if (!more) {
         target("")
@@ -786,7 +789,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           ref={scroll}
           onScroll={(e) => {
             const el = e.currentTarget
-            bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
             setAway(!bottom.current)
             clearTimeout(scrollTimer.current)
             scrollTimer.current = window.setTimeout(() => remember(el), 180)
