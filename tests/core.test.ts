@@ -941,3 +941,114 @@ test("临时记忆按房间和成员生效，到期即使固定也排除；费�
   assert.ok(!warning(rows, 20))
   assert.ok(warning([{ ...rows[0], input: 201000 }], 20))
 })
+
+test("群管理 · 同角色跨群、私聊、单群移出与解散恢复", async (t) => {
+  const { db, api, room, servers } = await setup(t)
+  const s = new Service(db, api.vault, () => {})
+  const group = await s.save("rooms", { name: "另一群", members: ["c0", "c1", "c0"], kind: "group" })
+  const first = await s.save("rooms", { name: "私聊一", members: ["c0"], kind: "private" })
+  const second = await s.save("rooms", { name: "私聊二", members: ["c0"], kind: "private" })
+  assert.notEqual(first, second)
+  assert.deepEqual(db.get("rooms", group)?.members, ["c0", "c1"])
+  assert.throws(() => s.groupLifecycle(first, false))
+  await assert.rejects(s.save("rooms", { ...db.get("rooms", first), members: ["c1"] }), /保护私聊/)
+  servers[0].state.firstDelay = 130
+  const a = s.scheduler.run(room.id, { text: "测试群独有的纸风车", only: ["c0"] })
+  const b = s.scheduler.run(group, { text: "另一群的自行车", only: ["c0"] })
+  await delay(25)
+  s.groupLifecycle(room.id, false)
+  await a
+  assert.deepEqual((await b).spoken, ["c0"])
+  assert.ok(!JSON.stringify(servers[0].logs.at(-1)).includes("纸风车"))
+  assert.equal(db.get("rooms", room.id), undefined)
+  assert.equal(db.get("dissolved", room.id)?.name, room.name)
+  await assert.rejects(s.scheduler.run(room.id, { text: "不应发送" }))
+  await assert.rejects(s.save("rooms", room), /已解散/)
+  s.groupLifecycle(room.id, true)
+  assert.equal(db.get("dissolved", room.id), undefined)
+  assert.equal(db.history(room.id)[0].text, "测试群独有的纸风车")
+  const msg = db.history(group).at(-1)!
+  s.scheduler.media.saveRoom(group, { quiet: ["c0"], mode: "关闭", auto: false })
+  await s.save("rooms", { ...db.get("rooms", group), members: ["c1"], muted: ["c0"] })
+  assert.deepEqual(db.get("rooms", group)?.muted, [])
+  assert.deepEqual(s.scheduler.media.room(group).quiet, [])
+  assert.deepEqual(db.get("rooms", room.id)?.members, room.members)
+  assert.equal(db.message(msg.id)?.author, "c0")
+  await assert.rejects(s.scheduler.run(group, { redo: msg.id }), /已离开/)
+})
+test("删除聊天 · 四种保留组合、关联索引、附件和其他会话", async (t) => {
+  const { db, api, room } = await setup(t)
+  const s = new Service(db, api.vault, () => {})
+  const shared = "a".repeat(64)
+  db.set("asset:image:" + shared, "shared")
+  db.write({
+    room: room.id,
+    id: id(),
+    author: "c0",
+    round: id(),
+    text: "其他群",
+    time: 1,
+    state: "done",
+    name: "甲",
+    attachments: [{ kind: "image", path: shared }],
+  })
+  for (const history of [false, true])
+    for (const memories of [false, true]) {
+      const key = await s.save("rooms", { kind: "group", name: "待删除", members: ["c0"] })
+      const own = "b".repeat(64)
+      db.set("asset:image:" + own, "here")
+      const msg = db.write({
+        room: key,
+        id: id(),
+        author: "",
+        round: id(),
+        text: "留存测试",
+        time: 1,
+        state: "done",
+        name: "我",
+        attachments: [
+          { kind: "image", path: shared },
+          { kind: "image", path: own },
+        ],
+      })
+      const m = await s.save("memories", { ...memoryDefaults, room: key, text: "专属记忆", source: msg.id })
+      const global = await s.save("memories", {
+        ...memoryDefaults,
+        scope: "global",
+        text: "其他群也会用",
+        source: msg.id,
+      })
+      db.set("draft:" + key + ":123", "草稿")
+      db.set("summary:" + key, { text: "摘要" })
+      db.set("slots:" + key, [{ id: key }])
+      db.set("slot:" + key, { rows: [msg] })
+      db.db.prepare("insert into vectors values(?,?,?)").run(m, "mock", "[]")
+      if (memories) s.groupLifecycle(key, false)
+      s.eraseChat(key, history, memories)
+      assert.equal(db.get("rooms", key), undefined)
+      assert.equal(db.get("dissolved", key), undefined)
+      assert.equal(!!db.get("retained", key), history || memories)
+      assert.equal(!!db.message(msg.id), history)
+      assert.equal(!!db.get("memories", m), memories)
+      assert.equal(db.get("memories", global)?.source, history ? msg.id : "")
+      assert.equal(db.matches("专属记忆").has(m), memories)
+      assert.equal(!!db.meta("asset:image:" + own), history)
+      assert.equal(db.meta("asset:image:" + shared), "shared")
+      for (const k of [
+        "draft:" + key + ":123",
+        "summary:" + key,
+        "slot:" + key,
+        "slots:" + key,
+        "manual:" + msg.id,
+      ])
+        assert.equal(db.meta(k), null)
+      if (memories) await s.save("memories", { ...db.get("memories", m), text: "仍能修改" })
+      if (history || memories) s.eraseChat(key, false, false)
+      assert.equal(db.message(msg.id), undefined)
+      assert.equal(db.get("memories", m), undefined)
+      assert.ok(!db.db.prepare("select 1 from vectors where id=?").get(m))
+      assert.equal(db.get("memories", global)?.source, "")
+    }
+  assert.equal(db.history(room.id).length, 1)
+  assert.ok(db.get("characters", "c0"))
+})

@@ -139,6 +139,7 @@ export class Scheduler {
     if (!room) throw Error("找不到聊天")
     const redo = action.redo ? this.db.message(action.redo) : null
     if (action.redo && (!redo?.author || redo.ruling || redo.room !== key)) throw Error("无法重新生成此消息")
+    if (redo && !room.members.includes(redo.author)) throw Error("这位角色已离开群聊")
     if (redo && (!inStory(room, redo) || redo.excluded)) throw Error("不能重新生成其他场景或剧情外的消息")
     if (action.reply && this.db.message(action.reply)?.room !== key) throw Error("引用不属于当前聊天")
     this.stop(key)

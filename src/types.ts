@@ -98,6 +98,7 @@ export type Story = {
   cast: Record<string, Presence>
   initial: Record<string, Presence>
 }
+export type Retained = { id: string; name: string; updated: number; history: boolean; memories: boolean }
 export type Room = {
   paused?: Story
   story?: Story
@@ -238,6 +239,8 @@ export type Records = {
   profiles: Profile
   characters: Character
   rooms: Room
+  dissolved: Room
+  retained: Retained
   memories: Memory
   versions: Character & { cid: string; time: number }
   rounds: Round
@@ -254,6 +257,8 @@ export type Snapshot = {
   profiles: Profile[]
   characters: Character[]
   rooms: Room[]
+  dissolved: Room[]
+  retained: Retained[]
   running: Record<string, string>
   path: string
   ready: boolean

@@ -517,11 +517,18 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
       return
     }
     if (kind === "profiles" && !v.name) value.name = v.model
-    if (kind === "rooms" && !v.name)
+    if (kind === "rooms" && !v.members.length)
+      return toast(v.id ? "至少保留一位成员，或选择解散群聊" : "请选择聊天成员")
+    if (kind === "rooms" && !v.name) {
       value.name = ui.data.characters
         .filter((x) => v.members.includes(x.id))
         .map((x) => x.name)
         .join("、")
+      const base = value.name
+      let n = 2
+      while (ui.data.rooms.some((r) => r.id !== v.id && r.name === value.name))
+        value.name = base + " · " + n++
+    }
     if (
       kind === "memories" &&
       ((v.scope === "global" && v.scope !== obj?.scope) ||
@@ -553,17 +560,35 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
         ) : kind === "rooms" ? (
           <>
             {f("name", "聊天名称", "text", "留空使用成员名", true)}
-            {!v.id &&
-              f("kind", "类型", [
-                ["group", "群聊"],
-                ["private", "一对一私聊"],
-              ])}
+            {!v.id && (
+              <label>
+                类型
+                <select
+                  value={v.kind}
+                  onChange={(e) =>
+                    set({
+                      ...v,
+                      kind: e.target.value,
+                      members: e.target.value === "private" ? v.members.slice(0, 1) : v.members,
+                    })
+                  }
+                >
+                  <option value="group">群聊</option>
+                  <option value="private">一对一私聊</option>
+                </select>
+              </label>
+            )}
             <p className="full">
-              选择成员 · {v.members.length} 人。群聊成员可看到本聊天室的现有历史。私聊创建后不能更换成员。
+              {v.kind === "private"
+                ? "同一个角色可以开多个私聊，创建后不能更换成员。"
+                : "已选 " +
+                  v.members.length +
+                  " 人。点选加入，再点移出，保存后生效。同一角色可以加入多个群，新成员能看到本群原有聊天。"}
             </p>
             {ui.data.characters.map((c) => (
               <button
                 key={c.id}
+                aria-pressed={v.members.includes(c.id)}
                 className={"memberPick " + (v.members.includes(c.id) ? "chosen" : "")}
                 disabled={v.id && v.kind === "private"}
                 onClick={() =>
@@ -580,7 +605,14 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
                 <Avatar c={c} size={32} />
                 {c.name}
                 <i />
-                {v.members.includes(c.id) && <Check />}
+                {v.members.includes(c.id) ? (
+                  <>
+                    <Check />
+                    {v.id && v.kind === "group" ? "点击移出" : "已选"}
+                  </>
+                ) : v.id && v.kind === "group" ? (
+                  "加入"
+                ) : null}
               </button>
             ))}
           </>
@@ -592,6 +624,11 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
                 谁能回忆
                 <select value={v.owner || ""} onChange={(e) => patch("owner", e.target.value)}>
                   <option value="">本聊天所有成员</option>
+                  {v.owner && !ui.data.rooms.find((r) => r.id === v.room)?.members.includes(v.owner) && (
+                    <option value={v.owner}>
+                      {ui.data.characters.find((c) => c.id === v.owner)?.name || "原成员"}
+                    </option>
+                  )}
                   {ui.data.characters
                     .filter((c) => ui.data.rooms.find((r) => r.id === v.room)?.members.includes(c.id))
                     .map((c) => (
@@ -643,7 +680,13 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
               {v.scope === "private"
                 ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
                 : v.scope === "room"
-                  ? f("room", "聊天", [["", "请选择"], ...options(ui.data.rooms)])
+                  ? f("room", "聊天", [
+                      ["", "请选择"],
+                      ...options(ui.data.rooms),
+                      ...(v.id && v.room && !ui.data.rooms.some((r) => r.id === v.room)
+                        ? options([{ id: v.room, name: "原聊天（已关闭）" }])
+                        : []),
+                    ])
                   : null}
               {f("importance", "重要度 / 100", "number")}
               {f("confidence", "可信度 / 100", "number")}
@@ -772,6 +815,80 @@ export function Connections({ ui }: { ui: UI }) {
     </div>
   )
 }
+function GroupPicker({ ui, c }: { ui: UI; c: Character }) {
+  const [open, show] = useState(false)
+  const groups = ui.data.rooms.filter((r) => r.kind === "group")
+  return (
+    <>
+      <button className="outline" onClick={() => show(true)}>
+        加入群聊
+      </button>
+      {open && (
+        <Modal title={c.name + " · 加入群聊"} close={() => show(false)}>
+          <p>
+            可以同时加入多个群。角色卡和模型共用，聊天记录按群分开。加入后，角色发言时可能把本群已有对话发给它的模型服务商。
+          </p>
+          {groups.map((r) => {
+            const joined = r.members.includes(c.id)
+            return (
+              <div className="line" key={r.id}>
+                <div className="grow">
+                  <b>{r.name}</b>
+                  <small>
+                    {r.members.length} 位成员{joined ? " · 已加入" : ""}
+                  </small>
+                </div>
+                {joined ? (
+                  <button
+                    onClick={() => {
+                      show(false)
+                      ui.select(r.id)
+                      ui.go("聊天")
+                    }}
+                  >
+                    打开群聊
+                  </button>
+                ) : (
+                  <button
+                    className="outline"
+                    onClick={async () => {
+                      if (
+                        !confirm(
+                          "让「" +
+                            c.name +
+                            "」加入「" +
+                            r.name +
+                            "」？" +
+                            (ui.data.running[r.id] ? "本轮发言会停止。" : "") +
+                            "群里原有的消息将对该角色可见。",
+                        )
+                      )
+                        return
+                      await call("save", { kind: "rooms", value: { ...r, members: [...r.members, c.id] } })
+                      toast("已加入" + r.name)
+                    }}
+                  >
+                    加入
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          <button
+            className="outline"
+            onClick={() => {
+              show(false)
+              ui.open("rooms", { members: [c.id], kind: "group" })
+            }}
+          >
+            <Plus />
+            新建群聊
+          </button>
+        </Modal>
+      )}
+    </>
+  )
+}
 export function Characters({ ui }: { ui: UI }) {
   return (
     <div className="page">
@@ -815,6 +932,7 @@ export function Characters({ ui }: { ui: UI }) {
             <p>{c.bio || c.persona || "未填写简介"}</p>
           </div>
           <CapButton ui={ui} id={c.id} />
+          <GroupPicker ui={ui} c={c} />
           <button title="导出角色卡" onClick={() => call("export", { kind: "card", key: c.id })}>
             <FileDown />
           </button>

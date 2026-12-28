@@ -129,3 +129,22 @@
     gap: 4px;
   }
 }
+
+.groupTools {
+  display: flex;
+  gap: 6px;
+}
+.members .groupTools .outline {
+  flex: 1;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.members .member {
+  gap: 2px;
+}
+.members .member > button:not(.memberBio) {
+  padding-inline: 4px;
+}
+.memberPick.chosen {
+  border-color: var(--green);
+}

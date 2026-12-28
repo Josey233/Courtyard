@@ -478,6 +478,55 @@ async function main() {
       servers[0].state.answer = "回到普通聊天。"
       console.log("Media role settings, image generation, playback pause/skip/replay OK")
     }
+    {
+      const confirmBefore = await p.evaluateHandle(() => globalThis.confirm)
+      await p.evaluate(() => {
+        globalThis.confirm = () => true
+      })
+      await p.getByTitle("新建聊天").click()
+      await label("聊天名称").fill("第二个群")
+      await p.locator("dialog .memberPick").first().click()
+      await button("保存")
+      await p.locator(".roomRow.selected").filter({ hasText: "第二个群" }).waitFor()
+      await button("角色")
+      await p.locator(".line").filter({ hasText: "东篱" }).getByText("加入群聊", { exact: true }).click()
+      const row = p.locator("dialog .line").filter({ hasText: "第二个群" })
+      await row.getByText("加入", { exact: true }).click()
+      await row.getByText("打开群聊", { exact: true }).click()
+      if (!(await p.locator(".members").isVisible())) await p.getByTitle("成员与设置").click()
+      await p.getByTitle("将东篱移出群聊").click()
+      await p.getByTitle("将东篱移出群聊").waitFor({ state: "detached" })
+      assert.equal(
+        (await cmd("state")).value.rooms.find((x: any) => x.name === "庭院测试群").members.length,
+        2,
+      )
+      await button("解散群聊")
+      await p.getByTitle("已解散的群聊").click()
+      await button("恢复群聊")
+      await p.locator(".roomRow.selected").filter({ hasText: "第二个群" }).waitFor()
+      if (!(await p.locator(".members").isVisible())) await p.getByTitle("成员与设置").click()
+      await input.fill("保留测试原文")
+      await input.press("Enter")
+      await wait("保留测试原文")
+      await p.locator(".members").getByTitle("彻底删除").click()
+      await p.getByLabel("保留聊天记录", { exact: false }).check()
+      await button("删除并保留所选项")
+      await p.locator(".roomRow.selected").filter({ hasText: "庭院测试群" }).waitFor()
+      await p.getByTitle("已解散的群聊与保留记录").click()
+      await button("查看记录")
+      await p.locator("dialog p").filter({ hasText: "保留测试原文" }).waitFor()
+      await p.keyboard.press("Escape")
+      await p.locator("dialog .line").getByTitle("彻底删除").click()
+      await p.locator("dialog dialog").getByText("彻底删除", { exact: true }).click()
+      await pause(250)
+      assert.equal((await cmd("state")).value.retained.length, 0)
+      await p.keyboard.press("Escape")
+      console.log("Read-only retained history and permanent purge OK")
+      await p.evaluate((fn) => {
+        globalThis.confirm = fn
+      }, confirmBefore)
+      console.log("Multiple groups, join, remove, dissolve and restore OK")
+    }
     await button("记忆")
     await wait("@西窗 记住我喜欢红茶，周末喝点什么")
     await snap("memory")

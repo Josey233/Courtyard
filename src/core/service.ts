@@ -227,13 +227,28 @@ export class Service {
       })
     } else if (kind === "rooms") {
       const old = db.get(kind, key)
+      if (v.id && !old) throw Error("聊天已解散或不存在，请重新打开")
+      if (v.kind !== "group" && v.kind !== "private") throw Error("聊天类型无效")
       const members = [...new Set<string>(v.members)],
         muted = members.filter((k) => v.muted?.includes(k))
+      if (old && !members.length) throw Error("至少保留一位成员，或选择解散群聊")
       if (!members.length || members.some((k) => !db.get("characters", k))) throw Error("请选择成员")
       if (v.kind === "private" && members.length !== 1) throw Error("私聊仅能选择一位成员")
       if (old && (v.kind !== old.kind || (old.kind === "private" && members[0] !== old.members[0])))
         throw Error("请另建聊天以保护私聊历史")
+      const removed = old?.members.filter((x) => !members.includes(x)) || []
+      const media = this.scheduler.media
       this.scheduler.stop(key)
+      for (const actor of removed) media.stop({ room: key, actor })
+      if (removed.length && media.rooms[key])
+        media.saveRoom(key, {
+          ...media.rooms[key],
+          quiet: media.rooms[key].quiet.filter((x) => members.includes(x)),
+        })
+      if (removed.length) {
+        this.scheduler.debug.delete(key)
+        this.tests.get(key)?.abort()
+      }
       if (!old) db.set("reading:" + key, { seq: 0, anchor: "" })
       db.put(kind, {
         id: key,
@@ -259,13 +274,14 @@ export class Service {
       checkNumber(m.importance, 0, 100)
       checkNumber(m.confidence, 0, 100)
       if (m.scope === "private" && !db.get("characters", m.owner)) throw Error("请选择私聊角色")
-      if (m.scope === "room" && !db.get("rooms", m.room)) throw Error("请选择聊天")
+      const sameScope = old && old.scope === m.scope && old.room === m.room && old.owner === m.owner
+      if (!sameScope && m.scope === "room" && !db.get("rooms", m.room)) throw Error("请选择聊天")
       if (
         old &&
         (old.text !== m.text || old.scope !== m.scope || old.room !== m.room || old.owner !== m.owner)
       )
         m.auto = false
-      if (m.scope === "room" && m.owner && !db.get("rooms", m.room)?.members.includes(m.owner))
+      if (!sameScope && m.scope === "room" && m.owner && !db.get("rooms", m.room)?.members.includes(m.owner))
         throw Error("请选择此聊天的成员")
       if (m.scope === "global") m.owner = ""
       checkNumber(m.expires, 0, 8640000000000000)
@@ -280,6 +296,107 @@ export class Service {
       db.put(kind, m)
     } else throw Error("不支持修改")
     return key
+  }
+  eraseChat(key: string, history: boolean, memories: boolean) {
+    const db = this.db
+    const kind = db.get("rooms", key) ? "rooms" : db.get("dissolved", key) ? "dissolved" : "retained"
+    const source = db.get(kind, key)
+    if (!source || typeof history !== "boolean" || typeof memories !== "boolean")
+      throw Error("聊天不存在或删除选项无效")
+    if ("history" in source) {
+      history = history && source.history
+      memories = memories && source.memories
+    }
+    this.scheduler.stop(key)
+    this.scheduler.media.stop({ room: key })
+    this.scheduler.debug.delete(key)
+    this.tests.get(key)?.abort()
+    const media = { ...this.scheduler.media.rooms }
+    delete media[key]
+    db.transaction(() => {
+      const sql = db.db
+      db.remove(kind, key)
+      db.set("mediaRooms", media)
+      const forget = sql.prepare("delete from meta where k=?")
+      const assets = new Set<string>()
+      const collect = (m: Message) => {
+        for (const a of m.attachments || [])
+          if (a.kind === "image" && /^[a-f0-9]{64}$/.test(a.path)) assets.add(a.path)
+      }
+      for (const slot of db.meta("slots:" + key) || []) {
+        for (const m of db.meta("slot:" + slot.id)?.rows || []) collect(m)
+        forget.run("slot:" + slot.id)
+      }
+      for (const prefix of ["slots:", "reading:", "processed:", "summary:"]) forget.run(prefix + key)
+      sql.prepare("delete from meta where instr(k,?)=1").run("draft:" + key + ":")
+      sql.prepare("delete from docs where kind='rounds' and json_extract(body,'$.room')=?").run(key)
+      const ids = new Set(
+        sql
+          .prepare("select id from messages where room=?")
+          .all(key)
+          .map((r) => String(r.id)),
+      )
+      let saved = false
+      for (const m of db.all("memories")) {
+        const local = m.room === key && m.scope !== "global"
+        if (local && !memories) {
+          db.remove("memories", m.id)
+          continue
+        }
+        if (local) saved = true
+        if (!history && ids.has(m.source)) db.put("memories", { ...m, source: "" })
+      }
+      for (const id of ids) forget.run("manual:" + id)
+      if (!history) {
+        for (const row of sql
+          .prepare("select body from messages where room=? and json_type(body,'$.attachments')='array'")
+          .iterate(key))
+          collect(JSON.parse(String(row.body)))
+        sql.prepare("delete from messages where room=?").run(key)
+      }
+      // Images may still belong to a branch, a saved game or a character reference.
+      for (const hash of assets) {
+        if (
+          !sql.prepare("select 1 from messages where instr(body,?) limit 1").get(hash) &&
+          !sql
+            .prepare("select 1 from meta where (k like 'slot:%' or k='mediaActors') and instr(v,?) limit 1")
+            .get(hash)
+        )
+          forget.run("asset:image:" + hash)
+      }
+      if ((history && ids.size) || saved)
+        db.put("retained", {
+          id: key,
+          name: source.name,
+          updated: Date.now(),
+          history: history && !!ids.size,
+          memories: saved,
+        })
+    })
+    this.scheduler.media.rooms = media
+  }
+  groupLifecycle(key: string, restore: boolean) {
+    const from = restore ? "dissolved" : "rooms",
+      to = restore ? "rooms" : "dissolved"
+    const room = this.db.get(from, key)
+    if (!room || room.kind !== "group") throw Error("找不到这个群聊")
+    const members = room.members.filter((x) => this.db.get("characters", x))
+    if (restore && !members.length) throw Error("原成员已全部删除，无法恢复群聊")
+    if (!restore) {
+      this.scheduler.stop(key)
+      this.scheduler.media.stop({ room: key })
+      this.tests.get(key)?.abort()
+      this.scheduler.debug.delete(key)
+    }
+    this.db.transaction(() => {
+      this.db.remove(from, key)
+      this.db.put(to, {
+        ...room,
+        members,
+        muted: room.muted.filter((x) => members.includes(x)),
+        updated: Date.now(),
+      })
+    })
   }
   remove(kind: Entities, key: string) {
     const db = this.db
@@ -307,7 +424,15 @@ export class Service {
       delete this.scheduler.media.actors[key]
       db.set("mediaActors", this.scheduler.media.actors)
     }
+    const origin = kind === "memories" ? db.get("memories", key)?.room : undefined
     db.remove(kind, key)
+    if (origin) {
+      const kept = db.get("retained", origin)
+      if (kept && !db.all("memories").some((x) => x.room === origin)) {
+        if (kept.history) db.put("retained", { ...kept, memories: false })
+        else db.remove("retained", origin)
+      }
+    }
   }
   async test(pId: string, mId?: string, manual?: string) {
     const db = this.db,
@@ -353,6 +478,7 @@ export class Service {
     const db = this.db,
       m = db.message(key)
     if (!m) return
+    if (!db.get("rooms", m.room)) throw Error("保留记录只可查看")
     if (text != null && m.author) throw Error("只能编辑自己的消息")
     this.scheduler.stop(m.room)
     this.scheduler.media.stop({ message: key })

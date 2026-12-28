@@ -387,7 +387,9 @@ export function Memories({ ui }: { ui: UI }) {
       ? "全局共享"
       : m.scope === "private"
         ? "仅私聊 · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "已移除角色")
-        : ui.data.rooms.find((x) => x.id === m.room)?.name
+        : ui.data.rooms.find((x) => x.id === m.room)?.name ||
+          ui.data.dissolved.find((x) => x.id === m.room)?.name ||
+          "已删除 · " + (ui.data.retained.find((x) => x.id === m.room)?.name || "原聊天")
   return (
     <div className="page">
       <Header title="记忆" desc="固定重要细节，核对来源，管理谁能看到它。">

@@ -3,6 +3,8 @@ import Markdown from "react-markdown"
 import gfm from "remark-gfm"
 import {
   Drama,
+  Archive,
+  UserMinus,
   Plus,
   AtSign,
   ChevronRight,
@@ -31,7 +33,7 @@ import {
   MessageCirclePlus,
 } from "lucide-react"
 import { Avatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
-import type { Room, Character, Message, Round, WaitClock } from "../types"
+import type { Room, Retained, Memory, Character, Message, Round, WaitClock } from "../types"
 import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
 import { Banner, RoomCover, DecorPicker, sceneOf, Postcard, roomArt, Watermark } from "./art"
@@ -117,12 +119,139 @@ function Empty({ ui }: { ui: UI }) {
     </div>
   )
 }
+function DeleteChat({ ui, room, compact = false }: { ui: UI; room: Room | Retained; compact?: boolean }) {
+  const [open, show] = useState(false)
+  const [history, keepHistory] = useState(false)
+  const [memories, keepMemories] = useState(false)
+  const retained = "history" in room
+  const label = history || memories ? "删除并保留所选项" : "彻底删除"
+  const confirmDelete = async () => {
+    const detail = [
+      history ? "保留只读记录" : "删除聊天记录",
+      memories ? "保留本聊天记忆" : "删除本聊天记忆",
+    ].join("，")
+    if (!confirm("确认删除「" + room.name + "」？" + detail + "。删除后无法恢复为可聊天的会话。")) return
+    await call("eraseChat", { key: room.id, history, memories })
+    if (ui.room === room.id) ui.select(ui.data.rooms.find((x) => x.id !== room.id)?.id || "")
+    show(false)
+    toast(history || memories ? "已删除聊天，保留内容可在聊天列表顶部查看" : "已彻底删除")
+  }
+  return (
+    <>
+      <button
+        title="彻底删除"
+        className="danger"
+        onClick={() => {
+          keepHistory(false)
+          keepMemories(false)
+          show(true)
+        }}
+      >
+        <Trash2 />
+        {!compact && "彻底删除"}
+      </button>
+      {open && (
+        <Modal title={"删除「" + room.name + "」"} close={() => show(false)}>
+          <p>
+            {retained
+              ? "请选择还要留下的内容。"
+              : "删除后不能恢复聊天。当前发言会停止，草稿和本局存档会一并删除。"}
+            不勾选的内容会被删除。
+          </p>
+          <div className="grid">
+            {(!retained || room.history) && (
+              <label className="full toggle">
+                保留聊天记录（只读，含附图）
+                <input type="checkbox" checked={history} onChange={(e) => keepHistory(e.target.checked)} />
+              </label>
+            )}
+            {(!retained || room.memories) && (
+              <label className="full toggle">
+                保留本聊天记忆（沿用原可见范围）
+                <input type="checkbox" checked={memories} onChange={(e) => keepMemories(e.target.checked)} />
+              </label>
+            )}
+            <small className="full">
+              不会删除角色卡、其他聊天、全局记忆、用量账单或共享语音缓存。已有的备份和导出文件不受影响。
+            </small>
+            <button className="outline" onClick={() => show(false)}>
+              取消
+            </button>
+            <button className="outline danger" onClick={confirmDelete}>
+              {label}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+function SavedMemories({ room }: { room: Retained }) {
+  const [rows, show] = useState<Memory[]>()
+  return (
+    <>
+      <button
+        className="outline"
+        onClick={async () =>
+          show((await call<Memory[]>("memories")).filter((m) => m.room === room.id && m.scope !== "global"))
+        }
+      >
+        查看记忆
+      </button>
+      {rows && (
+        <Modal title={room.name + " · 保留的记忆"} close={() => show(undefined)}>
+          <p>{rows.length ? "在「记忆」页可以修改或删除这些内容。" : "没有保留的记忆"}</p>
+          {rows.map((m) => (
+            <div className="line" key={m.id}>
+              {m.text}
+            </div>
+          ))}
+        </Modal>
+      )}
+    </>
+  )
+}
+function Transcript({ room }: { room: Retained }) {
+  const [rows, set] = useState<Message[]>([])
+  const [more, showMore] = useState(false)
+  async function read(count: number) {
+    const result = await call("history", { key: room.id, count })
+    set(result.messages)
+    showMore(result.more)
+  }
+  return (
+    <>
+      <button className="outline" onClick={() => read(80)}>
+        查看记录
+      </button>
+      {!!rows.length && (
+        <Modal title={room.name + " · 只读"} close={() => set([])}>
+          {more && <button onClick={() => read(rows.length + 80)}>载入更早的消息</button>}
+          {rows.map((m) => (
+            <div key={m.id}>
+              <small>
+                {m.name} · {date(m.time)}
+              </small>
+              <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</p>
+              {m.attachments
+                ?.filter((a) => a.kind === "image")
+                .map((a) => (
+                  <MediaImage key={a.path} asset={a.path} />
+                ))}
+            </div>
+          ))}
+        </Modal>
+      )}
+    </>
+  )
+}
 export function Chat({ ui }: { ui: UI }) {
   const [q, set] = useState("")
   const [imported, read] = useState<{ authors: string[]; count: number }>(),
     [priv, toggle] = useState(true),
     [name, rename] = useState(""),
     [map, assign] = useState<Record<string, string>>({})
+  const [archived, showArchive] = useState(false)
   const { rooms, characters } = ui.data
   const r = rooms.find((x) => x.id === ui.room)
   return (
@@ -131,6 +260,58 @@ export function Chat({ ui }: { ui: UI }) {
         <header>
           <h2>聊天</h2>
           <i />
+          {(!!ui.data.dissolved.length || !!ui.data.retained.length) && (
+            <button
+              aria-label="已解散的群聊与保留记录"
+              title="已解散的群聊与保留记录"
+              onClick={() => showArchive(true)}
+            >
+              <Archive />
+            </button>
+          )}
+          {archived && (
+            <Modal title="已解散的群聊与保留记录" close={() => showArchive(false)}>
+              {!!ui.data.dissolved.length && <p>恢复后可以接着聊。已经删除的角色不会重新加入。</p>}
+              {ui.data.dissolved.map((group) => (
+                <div className="line" key={group.id}>
+                  <div className="grow">
+                    <b>{group.name}</b>
+                    <small>
+                      {date(group.updated)} ·{" "}
+                      {group.members
+                        .map((id) => characters.find((c) => c.id === id)?.name || "已删除")
+                        .join("、")}
+                    </small>
+                  </div>
+                  <button
+                    className="outline"
+                    onClick={async () => {
+                      await call("restoreGroup", group.id)
+                      showArchive(false)
+                      set("")
+                      ui.select(group.id)
+                      toast("已恢复群聊")
+                    }}
+                  >
+                    恢复群聊
+                  </button>
+                  <DeleteChat ui={ui} room={group} compact />
+                </div>
+              ))}
+              {!!ui.data.retained.length && <p>已删除聊天保留的内容，不能恢复为群聊。</p>}
+              {ui.data.retained.map((item) => (
+                <div className="line" key={item.id}>
+                  <div className="grow">
+                    <b>{item.name}</b>
+                    <small>{date(item.updated)}</small>
+                  </div>
+                  {item.history && <Transcript room={item} />}
+                  {item.memories && <SavedMemories room={item} />}
+                  <DeleteChat ui={ui} room={item} compact />
+                </div>
+              ))}
+            </Modal>
+          )}
           <button
             title="导入聊天记录"
             onClick={async () => {
@@ -254,12 +435,14 @@ export function Chat({ ui }: { ui: UI }) {
 }
 function MessageItem({
   m,
+  present,
   voice,
   c,
   quoted,
   jump,
   action,
 }: {
+  present: boolean
   voice: boolean
   m: Message
   c?: Character
@@ -362,7 +545,7 @@ function MessageItem({
               ["删除", Trash2],
             ] as const
           )
-            .filter(([op]) => !m.ruling || op !== "重新生成")
+            .filter(([op]) => op !== "重新生成" || (!m.ruling && present))
             .map(([op, Icon]) => (
               <button key={String(op)} title={String(op)} onClick={() => action(String(op), m)}>
                 <Icon />
@@ -715,6 +898,42 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     .filter((c) => only.includes(c.id))
     .map((c) => c.name)
     .join("、")
+  useEffect(() => {
+    pick((old) => old.filter((k) => r.members.includes(k) && !r.muted.includes(k)))
+  }, [r.members.join(","), r.muted.join(",")])
+  async function dissolve() {
+    if (
+      !confirm(
+        "解散「" +
+          r.name +
+          "」？当前发言会停止，角色和其他聊天不受影响。记录保留，可在聊天列表顶部的「已解散的群聊」中恢复。",
+      )
+    )
+      return
+    await call("dissolve", r.id)
+    ui.select(ui.data.rooms.find((x) => x.id !== r.id)?.id || "")
+    toast("群聊已解散，可在聊天列表顶部恢复")
+  }
+  async function removeMember(c: Character) {
+    if (r.members.length === 1) {
+      toast("这是最后一位成员。可以先添加其他角色，或直接解散群聊。")
+      return
+    }
+    if (
+      !confirm(
+        "把「" +
+          c.name +
+          "」移出「" +
+          r.name +
+          "」？" +
+          (running ? "当前发言会停止。" : "") +
+          "保留旧消息和角色卡，其他聊天不受影响。",
+      )
+    )
+      return
+    await call("save", { kind: "rooms", value: { ...r, members: r.members.filter((id) => id !== c.id) } })
+    toast("已将" + c.name + "移出本群")
+  }
   const close = () => menu("")
   const art = roomArt(r, ui)
   return (
@@ -831,10 +1050,11 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                 </div>
               )}
               <MessageItem
-                voice={!!ui.data.media.actors[m.author]?.voice.enabled}
+                present={r.members.includes(m.author)}
+                voice={r.members.includes(m.author) && !!ui.data.media.actors[m.author]?.voice.enabled}
                 key={m.id}
                 m={m}
-                c={chars.find((c) => c.id === m.author)}
+                c={ui.data.characters.find((c) => c.id === m.author)}
                 quoted={messages.find((x) => x.id === m.reply)}
                 jump={target}
                 action={action}
@@ -1042,14 +1262,30 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                   >
                     <MessageCirclePlus />
                   </button>
+                  {r.kind === "group" && (
+                    <button
+                      className="danger"
+                      title={"将" + c.name + "移出群聊"}
+                      onClick={() => removeMember(c)}
+                    >
+                      <UserMinus />
+                    </button>
+                  )}
                 </div>
               )
             })}
           </div>
-          <button className="outline" onClick={() => ui.open("rooms", r)}>
-            <UsersRound />
-            管理成员
-          </button>
+          <div className="groupTools">
+            <button className="outline" onClick={() => ui.open("rooms", r)}>
+              <UsersRound />
+              {r.kind === "group" ? "管理成员" : "编辑私聊"}
+            </button>
+            {r.kind === "group" && (
+              <button className="outline danger" onClick={dissolve}>
+                解散群聊
+              </button>
+            )}
+          </div>
           <button
             className="outline"
             disabled={!!running || !messages.length || active.length < 2}
@@ -1058,6 +1294,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             <MessagesSquare />
             让其他成员接话
           </button>
+          <DeleteChat ui={ui} room={r} />
           <Postcard art={art} key={art.key} />
           {ui.data.settings.debug && (
             <button

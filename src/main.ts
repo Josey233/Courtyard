@@ -98,6 +98,8 @@ function snapshot() {
     providers: db?.all("providers") || [],
     profiles: db?.all("profiles") || [],
     characters: db?.all("characters") || [],
+    retained: db?.all("retained").sort((a, b) => b.updated - a.updated) || [],
+    dissolved: db?.all("dissolved").sort((a, b) => b.updated - a.updated) || [],
     rooms: db?.all("rooms").sort((a, b) => b.updated - a.updated) || [],
     running: svc ? Object.fromEntries(Array.from(svc.scheduler.live, ([k, v]) => [k, v.who])) : {},
     clocks: svc ? Object.fromEntries(Array.from(svc.scheduler.live, ([k, v]) => [k, v.clock])) : {},
@@ -398,7 +400,7 @@ async function command(w: BrowserWindow, op: string, a: any) {
       return
     }
     case "readPosition":
-      if (markRead(db, a.key, a.last, a.anchor)) changed(a.key)
+      if (db.get("rooms", a.key) && markRead(db, a.key, a.last, a.anchor)) changed(a.key)
       return
     case "slots": {
       if (a.op !== "list" && s.scheduler.live.has(a.key)) throw Error("请先等本轮结束")
@@ -449,6 +451,15 @@ async function command(w: BrowserWindow, op: string, a: any) {
       changed()
       return key
     }
+    case "eraseChat":
+      s.eraseChat(a.key, a.history, a.memories)
+      changed()
+      return
+    case "dissolve":
+    case "restoreGroup":
+      s.groupLifecycle(a, op === "restoreGroup")
+      changed()
+      return
     case "remove":
       s.remove(a.kind, a.key)
       changed()
