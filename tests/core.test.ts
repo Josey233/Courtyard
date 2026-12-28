@@ -1451,3 +1451,162 @@ test("一致性 · 等待重试时改写上文，旧版本不得再次请求或�
   assert.equal(db.history(room.id).length, 1)
   assert.match(result.errors.join(), /已变化/)
 })
+test("缓存 · 固定对话回放，交替点名、改变记忆和时间", async (t) => {
+  const { db, room, sch, chars } = await setup(t)
+  const actor = { ...chars[0], persona: "我喜欢走小路，熟悉本地花草。".repeat(20) }
+  const profile = db.get("profiles", "m0")!
+  const fixed = new Date(2026, 9, 1, 8).getTime()
+  t.mock.timers.enable({ apis: ["Date"], now: fixed })
+  const last = ["", ""],
+    common = [0, 0],
+    size = [0, 0]
+  for (let i = 0; i < 40; i++) {
+    t.mock.timers.tick(23 * 60000)
+    const round = "r" + i
+    const put = (author: string, text: string, reply?: string) =>
+      db.write({
+        id: id(),
+        room: room.id,
+        round,
+        author,
+        name: author || "我",
+        text,
+        time: Date.now(),
+        state: "done",
+        reply,
+        link: "reply",
+      })
+    const u = put("", "第" + i + "次，你喜欢哪条路线？")
+    put("c1", "乙的看法" + i + "，" + "向北经过树林和小溪。".repeat(5), u.id)
+    db.put("memories", {
+      ...memoryDefaults,
+      id: "memo",
+      pinned: true,
+      text: "行程变化" + i,
+      room: room.id,
+      created: fixed,
+      updated: Date.now(),
+    })
+    for (const [j, recent] of [8192, 2304].entries()) {
+      db.configure({ recent })
+      const c = await buildContext(
+        db,
+        sch.memory,
+        {
+          room,
+          actor,
+          signal: new AbortController().signal,
+          target: u.id,
+          addressed: i % 2 === 0,
+          round: { id: round } as any,
+        },
+        profile,
+      )
+      const wire = JSON.stringify(
+        (encode(db.get("providers", "p0")!, profile, c.prompt, "聊天").body as any).messages,
+      )
+      assert.match(wire, new RegExp("行程变化" + i + "(?!\\d)"))
+      assert.match(wire, new RegExp("第" + i + "次"))
+      assert.match(wire, /用户本地时间/)
+      let k = 0
+      while (k < wire.length && wire[k] === last[j][k]) k++
+      common[j] += wire.slice(0, k).length
+      size[j] += wire.length
+      last[j] = wire
+    }
+    put("c0", "我的看法" + i + "，" + "南线可以顺便看日落。".repeat(5), u.id)
+  }
+  assert.ok(common[0] / size[0] > 0.6 && common[1] / size[1] > 0.12)
+  assert.ok(size[0] < 237424 && size[1] < 165516)
+  console.log(
+    "prefix-replay",
+    common.map((v, j) => ({ common: v, chars: size[j], ratio: ((100 * v) / size[j]).toFixed(1) })),
+  )
+})
+
+import { cacheStats } from "../src/cacheUsage"
+import { parseEvent, type Meter } from "../src/core/protocol"
+import type { Usage } from "../src/types"
+test("缓存 · 实际协议报告，缺失、零和缓存写入分开", () => {
+  for (const event of [
+    { usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 60 } } },
+    { response: { usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 60 } } } },
+    { usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 60 } },
+    { usage: { prompt_cache_hit_tokens: 60, prompt_cache_miss_tokens: 40 } },
+    {
+      message: { usage: { input_tokens: 10, cache_read_input_tokens: 60, cache_creation_input_tokens: 30 } },
+    },
+  ]) {
+    const m: Meter = {}
+    parseEvent(event, m)
+    parseEvent(event, m)
+    parseEvent({ usage: { output_tokens: 25 } }, m)
+    assert.deepEqual([m.input, m.cached, m.output], [100, 60, 25])
+  }
+  const row = { status: "成功", task: "聊天", input: 100, cached: 0 } as Usage
+  assert.equal(cacheStats([row]).rate, "—")
+  assert.equal(cacheStats([{ ...row, cacheReported: true }]).rate, "0.0%")
+  assert.equal(
+    cacheStats([{ ...row, cached: 50 }, row, { ...row, cacheReported: true, input: 900 }]).rate,
+    "5.0%",
+  )
+})
+test("缓存 · 旧记录改写、换人设和更新记忆即时生效，引用不复读", async (t) => {
+  const { db, sch, chars, room, servers, run } = await setup(t)
+  servers[0].state.answer = "城西的旧钟楼"
+  await run("周末去哪", ["c0"])
+  const answer = db.history(room.id).at(-1)!
+  const get = () => JSON.stringify(servers[0].logs.at(-1)!.body)
+  servers[0].state.answer="九点"
+  await sch.run(room.id, { text: "几点？", reply: answer.id, only: ["c0"] })
+  assert.equal(get().split("城西的旧钟楼").length, 2)
+  assert.match(get(), /引用 本人 甲/)
+  db.write({ ...answer, text: "城东的新公园" })
+  db.put("characters", { ...chars[0], persona: "新设定-花匠" })
+  db.put("memories", {
+    ...memoryDefaults,
+    id: id(),
+    text: "花房开放",
+    pinned: true,
+    room: room.id,
+    created: 1,
+    updated: 1,
+  })
+  await run("出发吧", ["c0"])
+  assert.doesNotMatch(get(), /城西的旧钟楼|PERSONA-0/)
+  assert.match(get(), /新设定-花匠.*城东的新公园.*用户本地时间.*花房开放.*出发吧/)
+})
+test("缓存 · 同名前缀碰撞按身份区分，历史顺序和角色不变", async (t) => {
+  const { db, room, chars, sch } = await setup(t)
+  const actor = { ...chars[0], id: "abcd1234-a" }
+  for (const [author, text] of [
+    ["abcd1234-a", "我选一号"],
+    ["abcd1234-b", "我选二号"],
+    ["", "结果呢"],
+  ]) {
+    db.write({
+      id: id(),
+      room: room.id,
+      round: id(),
+      author,
+      name: "甲",
+      text,
+      time: Date.now(),
+      state: "done",
+    })
+  }
+  const c = await buildContext(
+    db,
+    sch.memory,
+    { room, actor, signal: new AbortController().signal },
+    db.get("profiles", "m0")!,
+  )
+  assert.deepEqual(
+    c.prompt.history.map((x) => x.role),
+    ["assistant", "user", "user"],
+  )
+  assert.match(
+    JSON.stringify(c.prompt),
+    /本人 甲#abcd1234-a.*我选一号.*群聊成员 甲#abcd1234-b.*我选二号.*结果呢/,
+  )
+})

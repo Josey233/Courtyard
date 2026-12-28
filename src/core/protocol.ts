@@ -164,7 +164,7 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
     body: { model, stream, messages: [{ role: "system", content: t.system }, ...messages], ...args },
   }
 }
-function parse(e: any, u: Meter, google = false): string {
+export function parseEvent(e: any, u: Meter, google = false): string {
   if (google && e.error) {
     const status =
       Number(e.error.code) ||
@@ -185,15 +185,26 @@ function parse(e: any, u: Meter, google = false): string {
       usage.completion_tokens ??
       usage.output_tokens ??
       (usage.candidatesTokenCount != null ? usage.candidatesTokenCount + (u.reasoning || 0) : u.output)
-    u.cached =
+    const reported =
+      usage.prompt_cache_hit_tokens ??
       usage.prompt_tokens_details?.cached_tokens ??
       usage.input_tokens_details?.cached_tokens ??
       usage.cache_read_input_tokens ??
-      usage.cachedContentTokenCount ??
-      u.cached
-    if (usage.cache_read_input_tokens || usage.cache_creation_input_tokens)
+      usage.cachedContentTokenCount
+    if (Number.isSafeInteger(reported) && reported >= 0) u.cached = reported
+    if (
+      usage.prompt_tokens == null &&
+      Number.isSafeInteger(usage.prompt_cache_miss_tokens) &&
+      Number.isSafeInteger(usage.prompt_cache_hit_tokens)
+    )
+      u.input = usage.prompt_cache_miss_tokens + usage.prompt_cache_hit_tokens
+    // Claude may repeat usage on multiple SSE events. Recompute from absolute fields.
+    if (
+      usage.input_tokens != null &&
+      (usage.cache_read_input_tokens != null || usage.cache_creation_input_tokens != null)
+    )
       u.input =
-        (u.input || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0)
+        usage.input_tokens + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0)
   }
   const content = e.choices?.[0]?.delta?.content ?? e.choices?.[0]?.message?.content
   if (typeof content === "string") return content
@@ -310,7 +321,7 @@ export async function send(
       finish = ""
     const collect = (e: any) => {
       finish = e.choices?.[0]?.finish_reason || finish
-      return parse(e, u, google || classifyFailures)
+      return parseEvent(e, u, google || classifyFailures)
     }
     const append = (s: string) => {
       if (s) {
@@ -329,7 +340,7 @@ export async function send(
         return JSON.stringify(ids)
       }
       if (job === "向量") {
-        parse(e, u, google || classifyFailures)
+        parseEvent(e, u, google || classifyFailures)
         const vec = e.data?.[0]?.embedding ?? e.embedding?.values
         if (!Array.isArray(vec) || !vec.length || !vec.every(Number.isFinite))
           throw new RemoteError("向量格式错误")
@@ -369,7 +380,9 @@ export async function send(
           const snapshot = e.choices?.[0]?.message?.content != null || e.type === "response.completed"
           const full =
             piece ||
-            (!result && e.type === "response.completed" && e.response ? parse(e.response, {}, google) : "")
+            (!result && e.type === "response.completed" && e.response
+              ? parseEvent(e.response, {}, google)
+              : "")
           if (!snapshot || !result) append(full)
           else if (full.startsWith(result)) append(full.slice(result.length))
         }

@@ -37,6 +37,7 @@ import {
   type Item,
   Frame,
 } from "./kit"
+import { cacheStats } from "../cacheUsage"
 import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
@@ -592,12 +593,21 @@ const dimensions = {
   id: "单次请求",
 }
 type Dim = keyof typeof dimensions
+function CacheCell({ rows }: { rows: Usage[] }) {
+  const x = cacheStats(rows)
+  return (
+    <td title={"已上报 " + x.reported + " / " + x.total + " 次，按输入量加权"}>
+      {x.reported ? x.hits.toLocaleString() + " / " + x.rate : "—"}
+    </td>
+  )
+}
 export function UsagePage({ ui }: { ui: UI }) {
   const [rows, set] = useState<Usage[]>([]),
     [dim, change] = useState<Dim>("task")
   useEffect(() => {
     call("usage").then(set)
   }, [ui.rev])
+  const cached = cacheStats(rows.filter((u) => u.task === "聊天"))
   const groups = new Map<string, Usage[]>()
   for (const u of rows) {
     const identity =
@@ -640,6 +650,15 @@ export function UsagePage({ ui }: { ui: UI }) {
           </div>
         ))}
       </div>
+      <p title="只统计成功且上报缓存读取量的聊天请求。未上报不算作零命中。">
+        聊天缓存命中率 <b>{cached.rate}</b>　
+        {cached.input > 0 && (
+          <>
+            命中 {cached.hits.toLocaleString()} / {cached.input.toLocaleString()} 输入 tokens　
+          </>
+        )}
+        已上报 {cached.reported} / {cached.total} 次
+      </p>
       <div className="chips">
         {(Object.keys(dimensions) as Dim[]).map((k) => (
           <button className={dim === k ? "chosen" : ""} key={k} onClick={() => change(k)}>
@@ -656,7 +675,7 @@ export function UsagePage({ ui }: { ui: UI }) {
                 "次数",
                 "输入",
                 "输出",
-                "缓存",
+                "缓存 / 命中率",
                 "推理",
                 "媒体量",
                 "首字 / 首包 ms",
@@ -676,9 +695,10 @@ export function UsagePage({ ui }: { ui: UI }) {
                   {a.some((x) => x.estimated) ? " ≈" : ""}
                 </td>
                 <td>{a.length}</td>
-                {(["input", "output", "cached", "reasoning"] as const).map((v) => (
-                  <td key={v}>{sum(a, v)}</td>
-                ))}
+                <td>{sum(a, "input")}</td>
+                <td>{sum(a, "output")}</td>
+                <CacheCell rows={a} />
+                <td>{sum(a, "reasoning")}</td>
                 <td>
                   {a.some((x) => x.units)
                     ? [
@@ -703,7 +723,10 @@ export function UsagePage({ ui }: { ui: UI }) {
         </table>
       </div>
       {!rows.length && <Blank>第一次请求后将在这里显示统计。</Blank>}
-      <p>≈ 包含本地估算的 tokens。* 部分模型未定价，费用合计不含这些请求。此处不显示厂商余额。</p>
+      <p>
+        缓存按已上报的成功请求计算。— 表示缺少数据。≈ 包含本地估算的 tokens。*
+        部分模型未定价，费用合计不含这些请求。此处不显示厂商余额。
+      </p>
     </div>
   )
 }

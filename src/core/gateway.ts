@@ -361,7 +361,8 @@ export class Gateway {
           row.input = meter.input ?? row.input
           row.output = meter.output ?? tokens(text)
           row.reasoning = meter.reasoning || 0
-          row.cached = meter.cached || 0
+          row.cacheReported = meter.cached != null && meter.input != null && meter.cached <= meter.input
+          row.cached = row.cacheReported ? meter.cached! : 0
           if (job !== "模型列表")
             Object.assign(
               row,

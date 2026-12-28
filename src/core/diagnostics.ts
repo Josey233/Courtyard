@@ -69,7 +69,7 @@ export class Diagnostics extends Map<string, Entry> {
         状态: safe(u.status, secret),
         输入: u.input,
         输出: u.output,
-        缓存: u.cached,
+        缓存: u.cacheReported ? u.cached : "未上报",
         推理: u.reasoning,
         估算: u.estimated,
         耗时毫秒: u.latency,

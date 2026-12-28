@@ -213,6 +213,7 @@ export type Usage = {
   input: number
   output: number
   cached: number
+  cacheReported?: boolean
   reasoning: number
   cost: number
   estimated: boolean

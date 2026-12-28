@@ -575,6 +575,7 @@ async function main() {
     await snap("memory")
     await button("用量")
     await pause(200)
+    await p.getByText("聊天缓存命中率", { exact: false }).first().waitFor()
     await snap("usage")
     await button("检测")
     await wait("API 质量检测中心")
