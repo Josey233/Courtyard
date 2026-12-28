@@ -1,0 +1,127 @@
+.quickGuide,
+.receipt,
+.gameSlots[open] {
+  display: grid;
+  gap: 14px;
+}
+.quickGuide section,
+.gameSlots > div,
+.surge {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.quickGuide section,
+.receipt section,
+.gameSlots {
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.quickGuide section > b {
+  background: var(--accent);
+  color: var(--green);
+  border-radius: 50%;
+  flex: 0 0 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+}
+.quickGuide p,
+.receipt p,
+.gameSlots p {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.receipt small,
+.quickGuide small,
+.gameSlots small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.receipt strong,
+.gameSlots summary {
+  font-size: 14px;
+  color: var(--green);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.gameSlots summary {
+  cursor: pointer;
+}
+.gameSlots > div > span,
+.gameSlots input {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gameSlots button {
+  flex: none;
+}
+.surge {
+  position: fixed;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: var(--shade);
+  padding: 5px 12px;
+  z-index: 100;
+  max-width: 90vw;
+}
+.surge button {
+  font-size: 13px;
+  color: var(--green);
+  height: auto;
+  white-space: normal;
+}
+.historyDay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 15px 0;
+}
+.historyDay::before,
+.historyDay::after {
+  content: "";
+  height: 1px;
+  max-width: 84px;
+  flex: 1;
+  background: var(--line);
+}
+.historyDay span {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 4px 12px;
+  border-radius: 30px;
+}
+.unread {
+  color: var(--green);
+}
+.composer textarea {
+  overflow-y: auto;
+  resize: none;
+}
+.msgActions {
+  flex-wrap: wrap;
+}
+.launch .utilities button {
+  font-size: 13px;
+  padding-inline: 8px;
+}
+@media (max-width: 920px) {
+  .launch .utilities button {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+}

@@ -57,6 +57,12 @@ export class Service {
     this.api = new Gateway(db, vault)
     this.quality = new QualityCenter(this.api, this.tests, () => notify(""))
     this.scheduler = new Scheduler(db, this.api, notify)
+    for (const r of db.all("rooms"))
+      if (!db.meta("reading:" + r.id))
+        db.set("reading:" + r.id, {
+          seq: Number(db.db.prepare("select max(seq) n from messages where room=?").get(r.id)?.n || 0),
+          anchor: "",
+        })
   }
   track<T>(p: Promise<T>) {
     this.pending.add(p)
@@ -114,6 +120,9 @@ export class Service {
     checkNumber(v.replies, 1, 50)
     checkNumber(v.seconds, 1, 86400)
     if (!v.debug) this.scheduler.debug.clear()
+    checkNumber(v.surge ?? 20, 0, 100000)
+    if (v.surge != null && !Number.isInteger(v.surge)) throw Error("用量提醒次数请填整数")
+    if (v.drafts === false) this.db.db.prepare("delete from meta where k like 'draft:%'").run()
     this.db.configure(fields(this.db.settings, v))
   }
   async save(kind: Entities, v: any) {
@@ -168,6 +177,7 @@ export class Service {
       }
       p.secured = Object.values(secret).some(Boolean)
       p.status = "未测试"
+      p.revision = Date.now()
       const cipher = p.secured ? await this.api.vault.seal(JSON.stringify(secret)) : null
       db.transaction(() => {
         db.set("secret:" + key, cipher)
@@ -211,6 +221,7 @@ export class Service {
       if (old && (v.kind !== old.kind || (old.kind === "private" && members[0] !== old.members[0])))
         throw Error("请另建聊天以保护私聊历史")
       this.scheduler.stop(key)
+      if (!old) db.set("reading:" + key, { seq: 0, anchor: "" })
       db.put(kind, {
         id: key,
         name,
@@ -218,6 +229,7 @@ export class Service {
         members,
         muted,
         story: old?.story,
+        paused: old?.paused,
         mural: old?.mural,
         updated: Date.now(),
       })
@@ -240,9 +252,18 @@ export class Service {
         (old.text !== m.text || old.scope !== m.scope || old.room !== m.room || old.owner !== m.owner)
       )
         m.auto = false
-      if (m.scope !== "private") m.owner = ""
+      if (m.scope === "room" && m.owner && !db.get("rooms", m.room)?.members.includes(m.owner))
+        throw Error("请选择此聊天的成员")
+      if (m.scope === "global") m.owner = ""
+      checkNumber(m.expires, 0, 8640000000000000)
       if (m.scope === "global") m.room = ""
       if (m.source && !db.message(m.source)) throw Error("找不到来源消息")
+      if (m.source && !old) {
+        if (db.message(m.source)?.story) throw Error("剧情消息不写入日常记忆")
+        db.set("manual:" + m.source, true)
+        for (const x of db.all("memories").filter((x) => x.auto && x.source === m.source))
+          db.put("memories", { ...x, valid: false, updated: now })
+      }
       db.put(kind, m)
     } else throw Error("不支持修改")
     return key
@@ -339,6 +360,7 @@ export class Service {
     if (!m) throw Error("找不到消息")
     const room = db.get("rooms", m.room)!
     const dest: Room = { ...room, id: id(), name: room.name + " · 分支", updated: Date.now() }
+    delete dest.paused
     if (dest.story?.id !== m.story) delete dest.story
     if (dest.story) delete dest.story.gm
     const ids = new Map<string, string>()

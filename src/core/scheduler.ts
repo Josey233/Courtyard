@@ -178,7 +178,8 @@ export class Scheduler {
       let text = action.text?.trim() || ""
       if (mode && (!text || !Number.isFinite(costCap) || costCap <= 0 || room.kind !== "group"))
         throw Error("讨论需要群聊、主题和正数费用上限")
-      if (room.kind === "group" && !room.story && opensStory(text)) controlStory(this.db, room, "start")
+      if (room.kind === "group" && !room.story && !room.paused && opensStory(text))
+        controlStory(this.db, room, "start")
       const ending = !!room.story && closesStory(text)
       const previous = this.db
         .history(key, 60)
@@ -245,6 +246,7 @@ export class Scheduler {
       if (autoDirected) only = addressed
       let planned = false
       if (trigger?.hosted && room.story?.gm) {
+        const gmMessage = id()
         l.who = "GM · 裁定剧情"
         l.clock = { kind: "first", at: Date.now() }
         this.change(key)
@@ -253,7 +255,7 @@ export class Scheduler {
           const { model, prompt } = gmRequest(this.db, room, members, only)
           const raw = await this.api.call(
             model,
-            { ...ctx, signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]) },
+            { ...ctx, message: gmMessage, signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]) },
             "主持",
             prompt,
           )
@@ -276,7 +278,7 @@ export class Scheduler {
           const { speakers, ...facts } = plan
           const narration: Message = {
             ...facts,
-            id: id(),
+            id: gmMessage,
             room: key,
             round: round.id,
             story: room.story.id,
@@ -412,10 +414,12 @@ export class Scheduler {
           if (Math.random() >= chance) break
         }
         tried.set(c.id, (tried.get(c.id) || 0) + 1)
+        const messageId = redo?.id || id()
         const profile = this.db.get("profiles", c.profile)!
         const m = bind(c, profile),
           who = {
             ...ctx,
+            message: messageId,
             actor: c,
             addressed: planned || addressed.includes(c.id) || only?.length === 1,
             onAttempt: (start: number, model?: string, recovering?: boolean) => {
@@ -444,7 +448,7 @@ export class Scheduler {
           hosted: redo?.hosted ?? (planned || (!trigger && !!room.story?.gm)),
           story: room.story?.id,
           audience: room.story ? witnesses(room) : undefined,
-          id: id(),
+          id: redo ? id() : messageId,
           room: key,
           round: round.id,
           author: c.id,

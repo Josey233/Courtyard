@@ -36,6 +36,7 @@ import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
 import { Banner, RoomCover, DecorPicker, sceneOf, Postcard, roomArt, Watermark } from "./art"
 import { Charm, Face } from "./portraits"
+import { MessageTools, Receipt, Slots, day } from "./comfort"
 function LiveStatus({ name, clock }: { name: string; clock?: WaitClock }) {
   const [, refresh] = useState(0)
   useEffect(() => {
@@ -89,7 +90,7 @@ function Empty({ ui }: { ui: UI }) {
           </h1>
           <p>
             {!steps[0].done
-              ? "先连接模型，再邀请你的朋友入座。"
+              ? "先点「添加 API 连接」，填入服务商给你的地址、密钥和模型 ID。"
               : !steps[1].done
                 ? "写下名字和性格，让你的第一位朋友加入庭院。"
                 : "一切就绪，来聊点什么吧。"}
@@ -177,6 +178,9 @@ export function Chat({ ui }: { ui: UI }) {
                 <div className="grow">
                   <b>{x.name}</b>
                   <small>
+                    {x.id !== ui.room && ui.data.views[x.id]?.unread > 0 && (
+                      <strong className="unread">{ui.data.views[x.id].unread} 条未读 · </strong>
+                    )}
                     {ui.data.running[x.id] ? (
                       <LiveStatus name={ui.data.running[x.id]} clock={ui.data.clocks[x.id]} />
                     ) : x.kind === "group" ? (
@@ -337,6 +341,7 @@ function MessageItem({
             <MediaImage key={x.path} asset={x.path} />
           ))}
         <div className="msgActions">
+          <MessageTools m={m} action={action} />
           {voice && m.state === "done" && (
             <button title="朗读或重播" onClick={() => call("mediaReplay", m.id)}>
               <Volume2 />
@@ -425,6 +430,9 @@ function Director({ r, ui, busy }: { r: Room; ui: UI; busy: boolean }) {
   )
 }
 function Conversation({ ui, r }: { ui: UI; r: Room }) {
+  const view = ui.data.views[r.id]
+  const [firstUnread] = useState(view?.first)
+  const [receipt, showReceipt] = useState<Message>()
   const [messages, set] = useState<Message[]>([]),
     [last, status] = useState<Round>(),
     [more, hasMore] = useState(false),
@@ -447,9 +455,45 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     scroll = useRef<HTMLDivElement>(null),
     bottom = useRef(true),
     loading = useRef(0),
-    [anchor, target] = useState(""),
+    [anchor, target] = useState(view?.anchor || view?.first || ""),
     prevHeight = useRef(0),
     [away, setAway] = useState(false)
+  const savedDraft = useRef(input)
+  useEffect(() => {
+    let live = true
+    const start = savedDraft.current
+    call("getDraft", { key: r.id, story: r.story?.id }).then((text) => {
+      if (live && savedDraft.current === start) {
+        savedDraft.current = text
+        type(text)
+      }
+    })
+    return () => {
+      live = false
+    }
+  }, [r.id, r.story?.id])
+  const draftScene = useRef(r.story?.id)
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el) return
+    el.style.height = "0px"
+    el.style.height = Math.min(Math.max(52, el.scrollHeight), Math.min(228, window.innerHeight * 0.27)) + "px"
+  }, [input])
+  function updateDraft(text: string) {
+    type(text)
+    if (edit) return
+    savedDraft.current = text
+    if (ui.data.settings.drafts) void call("draft", { key: r.id, story: r.story?.id, text })
+  }
+  useLayoutEffect(() => {
+    if (draftScene.current === r.story?.id) return
+    draftScene.current = r.story?.id
+    savedDraft.current = ""
+    type(savedDraft.current)
+    editing(undefined)
+    quote(undefined)
+    suggest(undefined)
+  }, [r.story?.id])
   const chars = r.members.map((k) => ui.data.characters.find((c) => c.id === k)!).filter(Boolean)
   const running = ui.data.running[r.id]
   const available = (c: Character) => !r.story || (r.story.cast[c.id] ?? "在场") === "在场"
@@ -478,7 +522,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   }, [highlighted?.id, mention?.query])
   function insert(text: string, start: number, end: number) {
     const next = input.slice(0, start) + text + input.slice(end)
-    type(next)
+    updateDraft(next)
     suggest(undefined)
     const el = area.current!
     el.focus()
@@ -499,13 +543,20 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       pick([])
       mode("")
       quote(undefined)
-      toast(op === "end" ? "游戏已结束，恢复正常群聊" : "情景模拟已开启")
+      toast(
+        op === "pause"
+          ? "已暂停，当前是日常聊天"
+          : op === "end" || op === "discard"
+            ? "游戏已结束，恢复正常群聊"
+            : "情景模拟已开启",
+      )
     }
   }
   useEffect(() => {
     let valid = true
     call("history", { key: r.id, count, anchor }).then((x) => {
       if (valid) {
+        loading.current = 1
         set(x.messages)
         hasMore(x.more)
         status(x.last)
@@ -516,15 +567,50 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       valid = false
     }
   }, [ui.rev, count, anchor])
+  const lastPosition = useRef("")
+  const scrollTimer = useRef(0)
+  function remember(el: HTMLDivElement) {
+    if (document.hidden || !document.hasFocus()) return
+    const box = el.getBoundingClientRect()
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+    const rows = Array.from(el.querySelectorAll<HTMLElement>("article[id]"))
+    const visible = atEnd
+      ? rows.slice(-1)
+      : rows.filter((n) => {
+          const b = n.getBoundingClientRect()
+          return b.bottom > box.top && b.top < box.bottom
+        })
+    const last = visible.at(-1)?.id.slice(3)
+    const point = atEnd ? "" : visible[0]?.id.slice(3) || ""
+    if (!last || lastPosition.current === last + ":" + point) return
+    lastPosition.current = last + ":" + point
+    void call("readPosition", { key: r.id, last, anchor: point })
+  }
   useLayoutEffect(() => {
     const el = scroll.current!
+    const focus = () => remember(el)
+    window.addEventListener("focus", focus)
+    return () => {
+      clearTimeout(scrollTimer.current)
+      window.removeEventListener("focus", focus)
+      remember(el)
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const el = scroll.current!
+    if (anchor && !messages.length) {
+      if (!loading.current) return
+      target("")
+      return
+    }
     if (anchor) {
       const node = document.getElementById("msg" + anchor)
       if (node) {
-        node.scrollIntoView({ block: "center" })
+        node.scrollIntoView({ block: anchor === view?.anchor || anchor === firstUnread ? "start" : "center" })
         node.animate([{ background: "var(--accent)" }, { background: "transparent" }], 1100)
         target("")
-        bottom.current = false
+        bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+        setAway(!bottom.current)
       } else if (!more) {
         target("")
         toast("无法定位，消息可能已删除")
@@ -533,6 +619,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       el.scrollTop += el.scrollHeight - prevHeight.current
       prevHeight.current = 0
     } else if (bottom.current) el.scrollTop = el.scrollHeight
+    if (messages.length) remember(el)
   }, [messages])
   useEffect(() => {
     if (popup === "查找消息") {
@@ -552,6 +639,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
         menu("查找消息")
       }
       if (e.key === "Escape" && !document.querySelector("dialog")) {
+        if (edit) type(savedDraft.current)
         quote(undefined)
         editing(undefined)
         if (running) call("cancel", r.id)
@@ -559,7 +647,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     }
     window.addEventListener("keydown", keys)
     return () => window.removeEventListener("keydown", keys)
-  }, [running])
+  }, [running, edit])
   function send(action: any) {
     bottom.current = true
     return call("send", { key: r.id, action })
@@ -577,7 +665,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       await send({ text: input, reply: reply?.id, only, limit: quota, discussion, seconds, requests, cost })
       mode("")
     }
-    type("")
+    if (edit) type(savedDraft.current)
+    else updateDraft("")
     quote(undefined)
     editing(undefined)
     pick([])
@@ -585,7 +674,18 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     area.current?.focus()
   }
   function action(op: string, m: Message) {
+    if (op === "费用") showReceipt(m)
+    if (op === "记住")
+      ui.open("memories", {
+        text: m.text,
+        source: m.id,
+        scope: "room",
+        room: r.id,
+        truth: m.author ? "AI 推断" : "用户陈述",
+        kind: m.author ? "事件档案" : "用户偏好",
+      })
     if (op === "引用") {
+      if (edit) type(savedDraft.current)
       quote(m)
       editing(undefined)
       area.current?.focus()
@@ -626,6 +726,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               ) : r.kind === "group" ? (
                 r.story ? (
                   "情景模拟 · " + active.length + "/" + chars.length + " 在场"
+                ) : r.paused ? (
+                  "日常聊天 · 游戏已暂停"
                 ) : (
                   chars.length + " 位成员 · " + ui.data.settings.mode + "模式"
                 )
@@ -680,6 +782,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             const el = e.currentTarget
             bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
             setAway(!bottom.current)
+            clearTimeout(scrollTimer.current)
+            scrollTimer.current = window.setTimeout(() => remember(el), 180)
           }}
         >
           {!more && <RoomCover art={art} />}
@@ -705,16 +809,28 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               <p>发一条消息，开始这段对话。</p>
             </div>
           )}
-          {messages.map((m) => (
-            <MessageItem
-              voice={!!ui.data.media.actors[m.author]?.voice.enabled}
-              key={m.id}
-              m={m}
-              c={chars.find((c) => c.id === m.author)}
-              quoted={messages.find((x) => x.id === m.reply)}
-              jump={target}
-              action={action}
-            />
+          {messages.map((m, i) => (
+            <React.Fragment key={m.id}>
+              {(!i || day(messages[i - 1]) !== day(m)) && (
+                <div className="historyDay">
+                  <span>{day(m)}</span>
+                </div>
+              )}
+              {m.id === firstUnread && (
+                <div className="historyDay unread">
+                  <span>以下是未读消息</span>
+                </div>
+              )}
+              <MessageItem
+                voice={!!ui.data.media.actors[m.author]?.voice.enabled}
+                key={m.id}
+                m={m}
+                c={chars.find((c) => c.id === m.author)}
+                quoted={messages.find((x) => x.id === m.reply)}
+                jump={target}
+                action={action}
+              />
+            </React.Fragment>
           ))}
         </div>
         {away && (
@@ -740,7 +856,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               <i />
               <button
                 onClick={() => {
-                  if (edit) type("")
+                  if (edit) type(savedDraft.current)
                   quote(undefined)
                   editing(undefined)
                 }}
@@ -788,7 +904,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             onBlur={() => suggest(undefined)}
             onClick={(e) => lookup(e.currentTarget)}
             onChange={(e) => {
-              type(e.target.value)
+              updateDraft(e.target.value)
               lookup(e.target)
             }}
             onKeyUp={(e) => {
@@ -947,6 +1063,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           )}
         </aside>
       )}
+      {receipt && <Receipt message={receipt} close={() => showReceipt(undefined)} />}
       {popup && (
         <Modal title={popup} close={close} save={popup === "本回合设置" ? close : undefined} label="应用">
           {popup === "情景模拟" ? (
@@ -964,6 +1081,26 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                   </p>
                 </div>
               </div>
+              <Slots ui={ui} r={r} busy={!!running} close={close} />
+              {r.story && (
+                <button className="outline" disabled={!!running} onClick={() => changeStory("pause")}>
+                  暂停游戏，回日常聊天
+                </button>
+              )}
+              {r.paused && (
+                <>
+                  <p>暂停期间的聊天不会带入剧情。{r.paused.gm ? "继续将恢复本局 GM。" : ""}</p>
+                  <button className="primary" disabled={!!running} onClick={() => changeStory("resume")}>
+                    继续上次游戏
+                  </button>
+                  <button
+                    disabled={!!running}
+                    onClick={() => confirm("结束暂停的游戏？已保存的进度仍保留。") && changeStory("discard")}
+                  >
+                    结束暂停的游戏
+                  </button>
+                </>
+              )}
               {r.story && <Director r={r} ui={ui} busy={!!running} />}
               {r.story ? (
                 chars.map((c) => (
@@ -995,6 +1132,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                 本局独立记录，不写入日常记忆。说「游戏结束」或点击结束游戏即可恢复群聊，原本的禁言仍然有效。
               </p>
               <button
+                hidden={!!r.paused}
+                style={r.paused ? { display: "none" } : undefined}
                 className={r.story ? "outline" : "primary"}
                 disabled={!!running && !r.story}
                 onClick={() => changeStory(r.story ? "end" : "start")}

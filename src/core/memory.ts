@@ -2,7 +2,7 @@ import { Store, id, terms, tokens } from "./db"
 import { Gateway, type Context } from "./gateway"
 import { memoryDefaults, type Memory, type Message, type Room, type Character } from "../types"
 export function allowed(m: Memory, r: Room, c: Character) {
-  if (!m.valid || m.truth === "已过时") return false
+  if ((m.expires && m.expires <= Date.now()) || !m.valid || m.truth === "已过时") return false
   if (r.kind === "private" && c.isolatedPrivate && (m.scope === "global" || m.room !== r.id)) return false
   if (m.scope === "global") return true
   if (m.scope === "private")
@@ -42,6 +42,7 @@ export class MemoryEngine {
   save(room: Room, msg: Message, text: string, kind: string, truth: string, importance = 70, slot = "") {
     const now = Date.now(),
       priv = room.kind === "private"
+    if (this.db.meta("manual:" + msg.id)) return
     const scoped = this.db.all("memories").filter((x) => x.room === room.id && x.auto)
     const same = scoped.find(
       (x) => (x.source === msg.id && x.text === text) || (x.valid && x.text === text && x.truth === truth),
@@ -133,7 +134,7 @@ export class MemoryEngine {
     let rows = this.db.history(r.id),
       prev = this.db.meta(k) || {},
       start = force ? 0 : rows.findIndex((m) => m.id === prev.id) + 1
-    rows = rows.slice(start).filter((m) => m.state === "done" && !m.story)
+    rows = rows.slice(start).filter((m) => m.state === "done" && !m.story && !this.db.meta("manual:" + m.id))
     if (
       !rows.length ||
       (!force &&

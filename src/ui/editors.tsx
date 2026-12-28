@@ -434,6 +434,7 @@ function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) =
     </>
   )
 }
+import { KeyHint } from "./comfort"
 export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: any; close: () => void }) {
   const defaults: any = {
     providers: providerDefaults,
@@ -446,6 +447,10 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
   const { f, patch } = form(v, set)
   const save = async () => {
     let value = { ...v }
+    if (kind === "memories" && v.expires && v.expires <= Date.now() && v.valid) {
+      toast("请重新选择保留时间")
+      return
+    }
     if (kind === "profiles" && !v.name) value.name = v.model
     if (kind === "rooms" && !v.name)
       value.name = ui.data.characters
@@ -468,7 +473,7 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
   }
   return (
     <Modal
-      title={(v.id ? "编辑" : "新建") + titles[kind]}
+      title={kind === "memories" && v.source && !v.id ? "记住这条" : (v.id ? "编辑" : "新建") + titles[kind]}
       save={save}
       close={close}
       wide={kind === "characters"}
@@ -517,32 +522,75 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
         ) : (
           <>
             {f("text", "记忆内容", "area")}
-            {f("kind", "类别", opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"))}
-            {f(
-              "truth",
-              "信息性质",
-              opts("用户陈述", "AI 推断", "玩笑", "虚构设定", "情景模拟", "已过时", "待核实"),
+            {v.scope === "room" && (
+              <label>
+                谁能回忆
+                <select value={v.owner || ""} onChange={(e) => patch("owner", e.target.value)}>
+                  <option value="">本聊天所有成员</option>
+                  {ui.data.characters
+                    .filter((c) => ui.data.rooms.find((r) => r.id === v.room)?.members.includes(c.id))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
             )}
-            {f("scope", "可见范围", [
-              ["room", "仅此聊天"],
-              ["private", "仅与指定角色私聊"],
-              ["global", "全局共享"],
-            ])}
-            {v.scope === "private"
-              ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
-              : v.scope === "room"
-                ? f("room", "聊天", [["", "请选择"], ...options(ui.data.rooms)])
-                : null}
-            {f("importance", "重要度 / 100", "number")}
-            {f("confidence", "可信度 / 100", "number")}
-            {f("valid", "启用", "bool")}
-            {f("pinned", "固定", "bool")}
-            <span className="full">相关角色</span>
-            <ToggleList
-              items={options(ui.data.characters)}
-              values={v.people}
-              set={(x) => patch("people", x)}
-            />
+            <label>
+              保留多久
+              <select
+                value={v.expires ? "custom" : "0"}
+                onChange={(e) => {
+                  const n = Number(e.target.value)
+                  if (Number.isFinite(n)) patch("expires", n ? Date.now() + 86400000 * n : 0)
+                }}
+              >
+                <option value="0">长期</option>
+                <option value="1">一天</option>
+                <option value="7">一周</option>
+                <option value="30">30 天</option>
+                {v.expires > 0 && (
+                  <option value="custom">
+                    {v.expires <= Date.now() ? "已过期 · " : "到期 "}
+                    {new Date(v.expires).toLocaleString()}
+                  </option>
+                )}
+              </select>
+            </label>
+            {v.expires > 0 && <small className="full">到期后停止从记忆中调用。原聊天记录仍保留。</small>}
+            <Fold name="记忆范围与详细设置" show={!v.source || !!v.id}>
+              {f(
+                "kind",
+                "类别",
+                opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"),
+              )}
+              {f(
+                "truth",
+                "信息性质",
+                opts("用户陈述", "AI 推断", "玩笑", "虚构设定", "情景模拟", "已过时", "待核实"),
+              )}
+              {f("scope", "可见范围", [
+                ["room", "仅此聊天"],
+                ["private", "仅与指定角色私聊"],
+                ["global", "全局共享"],
+              ])}
+              {v.scope === "private"
+                ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
+                : v.scope === "room"
+                  ? f("room", "聊天", [["", "请选择"], ...options(ui.data.rooms)])
+                  : null}
+              {f("importance", "重要度 / 100", "number")}
+              {f("confidence", "可信度 / 100", "number")}
+              {f("valid", "启用", "bool")}
+              {f("pinned", "固定", "bool")}
+              <span className="full">相关角色</span>
+              <ToggleList
+                items={options(ui.data.characters)}
+                values={v.people}
+                set={(x) => patch("people", x)}
+              />
+            </Fold>
           </>
         )}
       </div>
@@ -626,6 +674,7 @@ export function Connections({ ui }: { ui: UI }) {
               </h3>
               <p>
                 {protocols[p.protocol]} · {p.url}
+                {p.secured && <KeyHint key={p.id + p.url + p.revision} id={p.id} />}
               </p>
             </div>
             {p.protocol === "vertex" ? <small>手填模型 ID · 在下方调用测试</small> : <Probe p={p} />}

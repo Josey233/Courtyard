@@ -66,6 +66,7 @@ function Basics({ v, set }: { v: Settings; set: (s: Settings) => void }) {
     </>
   )
 }
+import { Guide } from "./comfort"
 export function Launcher({ data }: { data: Snapshot }) {
   const [v, set] = useState<Settings | null>(null),
     [busy, loading] = useState(false)
@@ -123,6 +124,7 @@ export function Launcher({ data }: { data: Snapshot }) {
         </div>
         {data.error && <p className="warn">{data.error}</p>}
         <div className="utilities">
+          <Guide />
           <button onClick={() => set(data.settings)}>
             <Settings2 />
             基础设置
@@ -182,6 +184,15 @@ export function SettingsPage({ ui }: { ui: UI }) {
       </Header>
       <div className="grid">
         <Basics v={v} set={set} />
+        <Fold name="日常聊天">
+          <p className="full">只在合适时给角色简短提示，不额外调用模型。跑团和独立讨论沿用各自规则。</p>
+          {f("gaps", "感知发言间隔", "bool")}
+          {f("rhythm", "延续话题与语气", "bool")}
+          {f("varied", "群聊少重复", "bool")}
+          {f("casual", "允许闲聊短评", "bool")}
+          {f("drafts", "本机保存草稿", "bool")}
+          <small className="full">关闭并保存会清空本机现有草稿。</small>
+        </Fold>
         <Fold name="群聊调度与回合限制" show>
           {f("mode", "调度模式", opts("经济", "自然", "高自主"))}
           {f("judge", "可选调度模型", models)}
@@ -197,6 +208,10 @@ export function SettingsPage({ ui }: { ui: UI }) {
           {f("monthCost", "每月费用", "number")}
           {f("roundCost", "每回合费用", "number")}
           {f("dayRequests", "每日请求次数", "number")}
+          {f("surge", "5 分钟用量提醒 · 0 关闭", "number")}
+          <small className="full">
+            每个连接单独统计。填 20 表示达到 20 次请求或 20 万 tokens 时提醒。只统计庭院的请求，不自动停止。
+          </small>
         </Fold>
         <Fold name="长期记忆与辅助模型">
           <p className="full">
@@ -340,7 +355,10 @@ export function Memories({ ui }: { ui: UI }) {
       </div>
       {!filtered.length && <Blank>还没有匹配的记忆。</Blank>}
       {filtered.map((m) => (
-        <div key={m.id} className={"line mem " + (!m.valid ? "disabled" : "")}>
+        <div
+          key={m.id}
+          className={"line mem " + (!m.valid || (m.expires && m.expires <= Date.now()) ? "disabled" : "")}
+        >
           <button
             className={m.pinned ? "text" : ""}
             title="切换固定"
@@ -351,6 +369,8 @@ export function Memories({ ui }: { ui: UI }) {
           <div className="grow clickable" onClick={() => ui.open("memories", m)}>
             <p>
               {label(m)}　·　{m.kind}　·　{m.truth}　·　{date(m.updated)}
+              {m.expires ? (m.expires <= Date.now() ? " · 已过期" : " · 到期 " + date(m.expires)) : ""}
+              {m.owner ? " · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "指定角色") : ""}
             </p>
             <div>{m.text}</div>
           </div>

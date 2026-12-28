@@ -23,6 +23,8 @@ import "./storybook.css"
 import "./reading.css"
 import "./quality.css"
 import "./media.css"
+import "./comfort.css"
+import { Surge } from "./comfort"
 import { Playback } from "./audio"
 const pages = {
   聊天: Chat,
@@ -105,6 +107,7 @@ function App() {
     <>
       <Frame />
       <Playback />
+      <Surge ui={ui} />
       <main>
         <nav>
           <span className="navJewel" aria-hidden="true">

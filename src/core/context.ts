@@ -1,3 +1,4 @@
+import { conversationHints } from "./comfort"
 import { tokens, Store } from "./db"
 import { inStory, scenePrompt, witnesses } from "./story"
 import { MemoryEngine } from "./memory"
@@ -89,7 +90,7 @@ export async function context(
     r = ctx.room!,
     s = db.settings
   const now = new Date()
-  const base =
+  const identityText =
     identity(ctx.addressed ? { ...c, silent: false } : c) +
     (ctx.addressed
       ? (r.story?.gm ? "\n现在轮到你回应。" : "\n用户点名请你回应。") +
@@ -113,9 +114,9 @@ export async function context(
       (c.input || s.input) * (s.contextMode === "经济" ? 0.5 : s.contextMode === "长上下文" ? 2 : 1),
     ),
   )
-  const room = budget - tokens(base) - 100
-  if (room < 100) throw Error("人格或输出预留超过上下文空间，请调整预算")
-  let rows = db.history(r.id, before ? -1 : Math.max(500, Math.ceil(budget / 12) + 200))
+  const windowSize = before ? -1 : Math.max(500, Math.ceil(budget / 12) + 200)
+  let rows = db.history(r.id, windowSize)
+  const mayHaveOlder = rows.length === windowSize
   if (independent) rows = rows.filter((x) => !x.author || x.round !== ctx.round?.id)
   if (before) {
     const n = rows.findIndex((x) => x.id === before)
@@ -124,6 +125,26 @@ export async function context(
   const seenHere = (x: Message) =>
     !x.excluded && inStory(r, x) && (!r.story || !x.audience || x.audience.includes(c.id))
   rows = rows.filter((x) => x.state === "done" && seenHere(x))
+  const casual = !r.story && !independent && !ctx.round?.mode
+  let timeline = rows
+  if (casual && s.gaps && mayHaveOlder) {
+    for (const author of ["", c.id]) {
+      if (rows.some((x) => x.author === author && x.round !== ctx.round?.id)) continue
+      const prior = db.rows<Message>(
+        "select body from messages where room=? and json_extract(body,'$.story') is null and json_extract(body,'$.state')='done' and coalesce(json_extract(body,'$.excluded'),0)=0 and json_extract(body,'$.author')=? and json_extract(body,'$.round')<>? order by seq desc limit 1",
+        r.id,
+        author,
+        ctx.round?.id || "",
+      )[0]
+      if (prior) timeline = [prior, ...timeline]
+    }
+  }
+  const hints = casual
+    ? conversationHints(timeline, c.id, ctx.round?.id, s, r.kind === "group", now.getTime())
+    : ""
+  const base = identityText + (budget - tokens(identityText + hints) > 220 ? hints : "")
+  const room = budget - tokens(base) - 100
+  if (room < 100) throw Error("人格或输出预留超过上下文空间，请调整预算")
   const visual = db.meta("mediaActors")?.[c.id]?.vision && room > 1400
   const latestImage = visual
     ? rows

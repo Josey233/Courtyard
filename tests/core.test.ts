@@ -800,3 +800,103 @@ test("本地时间 · 跨年、跨日、开局隔离、结束后恢复及私聊"
   await run("星期几", ["c0"])
   assert.match(body(), /私聊.*用户本地时间/)
 })
+
+import { roomView, markRead, checkpoint, conversationHints, warning } from "../src/core/comfort"
+import { allowed } from "../src/core/memory"
+import { defaults } from "../src/types"
+test("聊天节奏 · 只使用当前会话，排除剧情和本轮，允许全部关闭", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  await run("上午好", ["c0"])
+  const now = Date.now()
+  const [u, a] = db.history(room.id)
+  const rows = [
+    { ...a, time: now - 3 * 86400000 },
+    { ...u, time: now - 8 * 3600000 },
+    { ...u, story: "s" },
+    { ...a, round: "next", author: "c1" },
+  ]
+  const h = conversationHints(rows, "c0", "next", defaults, true, now)
+  assert.match(h, /8小时/)
+  assert.match(h, /3天/)
+  assert.match(h, /不复述/)
+  assert.equal(
+    conversationHints(
+      rows,
+      "c0",
+      "next",
+      { ...defaults, gaps: false, casual: false, rhythm: false, varied: false },
+      true,
+      now,
+    ),
+    "",
+  )
+  db.write({ ...u, time: now - 8 * 3600000 })
+  await run("回来啦", ["c0"])
+  assert.match(JSON.stringify(servers[0].logs.at(-1)?.body), /8小时/)
+  assert.equal(servers[0].logs.length, 2)
+})
+test("存档与暂停 · 分支保留角色状态，不共享局外消息，不自动启用 GM", async (t) => {
+  const { db, room, servers, run } = await setup(t)
+  const svc = new Service(
+    db,
+    { seal: async (x) => x, open: async (x) => x, confirm: async () => true },
+    () => {},
+  )
+  svc.story(room.id, "start")
+  await run("黑夜里的灯塔", ["c1"])
+  svc.story(room.id, "adjust", "c0", "失踪")
+  svc.story(room.id, "gm", "m0", "保持悬疑")
+  const slot = checkpoint(db, room.id, "save", "码头") as string
+  svc.story(room.id, "pause")
+  await run("日常橘子", ["c1"])
+  assert.doesNotMatch(JSON.stringify(servers[1].logs.at(-1)?.body), /黑夜里的灯塔/)
+  svc.story(room.id, "resume")
+  svc.story(room.id, "gm", "")
+  await run("回到码头", ["c1"])
+  const sent = JSON.stringify(servers[1].logs.at(-1)?.body)
+  assert.match(sent, /黑夜里的灯塔/)
+  assert.doesNotMatch(sent, /日常橘子|用户本地时间/)
+  const fork = checkpoint(db, room.id, "load", slot) as string
+  assert.equal(db.get("rooms", fork)?.story?.cast.c0, "失踪")
+  assert.equal(db.get("rooms", fork)?.story?.gm, undefined)
+  assert.equal(db.history(fork).length, 2)
+  assert.notEqual(db.history(fork)[0].id, db.history(room.id)[0].id)
+  assert.equal(db.history(fork)[1].reply, db.history(fork)[0].id)
+  checkpoint(db, room.id, "delete", slot)
+  assert.throws(() => checkpoint(db, room.id, "load", slot))
+  assert.equal(db.history(fork).length, 2)
+})
+test("临时记忆按房间和成员生效，到期即使固定也排除；费用、未读和提醒", async (t) => {
+  const { db, room, run, chars } = await setup(t)
+  const svc = new Service(
+    db,
+    { seal: async (x) => x, open: async (x) => x, confirm: async () => true },
+    () => {},
+  )
+  await run("我喜欢蓝色", ["c0"])
+  const [u, m] = db.history(room.id)
+  markRead(db, room.id, u.id, u.id)
+  assert.equal(roomView(db, room).first, m.id)
+  markRead(db, room.id, m.id, "")
+  assert.equal(roomView(db, room).unread, 0)
+  const key = await svc.save("memories", {
+    ...memoryDefaults,
+    source: u.id,
+    owner: "c0",
+    room: room.id,
+    text: u.text,
+    expires: Date.now() + 86400000,
+    pinned: true,
+  })
+  const x = db.get("memories", key)!
+  assert.ok(allowed(x, room, chars[0]))
+  assert.ok(!allowed(x, room, chars[1]))
+  assert.ok(!allowed({ ...x, expires: Date.now() - 1 }, room, chars[0]))
+  assert.ok(!db.all("memories").some((x) => x.auto && x.source === u.id && x.valid))
+  const rows = db.usages()
+  assert.equal(rows.find((x) => x.task === "聊天")?.message, m.id)
+  assert.ok(warning(rows, 1))
+  assert.ok(!warning(rows, 0))
+  assert.ok(!warning(rows, 20))
+  assert.ok(warning([{ ...rows[0], input: 201000 }], 20))
+})

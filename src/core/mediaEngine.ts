@@ -294,7 +294,7 @@ export class MediaEngine {
             row = this.api.reserve(
               model,
               p,
-              { actor: c, room, signal: both },
+              { actor: c, room, signal: both, message: msg.id },
               task,
               { system: "", history: [] },
               {

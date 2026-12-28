@@ -29,7 +29,7 @@ export const providerDefaults = {
   status: "未测试",
   secured: false,
 }
-export type Provider = typeof providerDefaults & { id: string }
+export type Provider = typeof providerDefaults & { id: string; revision?: number }
 export type Secret = { account?: string; key: string; headers: string; proxy: string }
 export const profileDefaults = {
   name: "",
@@ -97,6 +97,7 @@ export type Story = {
   initial: Record<string, Presence>
 }
 export type Room = {
+  paused?: Story
   story?: Story
   id: string
   name: string
@@ -128,6 +129,12 @@ export type Message = {
   attachments?: { kind: string; path: string }[]
 }
 export const defaults = {
+  rhythm: true,
+  casual: true,
+  varied: true,
+  gaps: true,
+  drafts: true,
+  surge: 20,
   mode: "自然",
   replies: 3,
   each: 1,
@@ -163,6 +170,7 @@ export const defaults = {
 }
 export type Settings = typeof defaults
 export const memoryDefaults = {
+  expires: 0,
   text: "",
   kind: "用户偏好",
   scope: "room",
@@ -180,6 +188,7 @@ export const memoryDefaults = {
 }
 export type Memory = typeof memoryDefaults & { id: string; created: number; updated: number }
 export type Usage = {
+  message?: string
   units?: number
   id: string
   time: number
@@ -233,6 +242,8 @@ export type Records = {
 export type Entities = keyof Records
 export type WaitClock = { kind: "retry" | "first"; at: number }
 export type Snapshot = {
+  views: Record<string, { anchor: string; first: string; unread: number }>
+  warning?: { id: string; text: string }
   media: import("./media").MediaView
   clocks: Record<string, WaitClock | undefined>
   settings: Settings

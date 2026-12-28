@@ -4,6 +4,7 @@ import { id, Store, tokens } from "./db"
 import { encode, send, RemoteError, ReasoningOnly, type Job, type Meter } from "./protocol"
 import { retryDelay } from "./limits"
 export type Context = {
+  message?: string
   onUsage?: (row: Usage) => void
   addressed?: boolean
   room?: Room
@@ -138,6 +139,7 @@ export class Gateway {
       roomName: c.room?.name || "",
       round: r?.id || charge?.round || "",
       ...(charge ? { units: charge.units } : {}),
+      message: charge || job === "聊天" || job === "主持" ? c.message : undefined,
       task: job,
       input,
       output,

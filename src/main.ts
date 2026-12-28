@@ -80,9 +80,12 @@ function show(w?: BrowserWindow) {
 function changed(key = "") {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("changed", key)
 }
+import { roomView, markRead, warning, checkpoint } from "./core/comfort"
 function snapshot() {
   const db = svc?.db
   return {
+    views: db ? Object.fromEntries(db.all("rooms").map((r) => [r.id, roomView(db, r)])) : {},
+    warning: db && db.settings.surge ? warning(db.usages(Date.now() - 300000), db.settings.surge) : undefined,
     media: svc?.scheduler.media.view,
     ready: !!svc && !svc.closing,
     version: app.getVersion(),
@@ -354,6 +357,33 @@ async function command(w: BrowserWindow, op: string, a: any) {
   const db = s.db,
     media = s.scheduler.media
   switch (op) {
+    case "getDraft":
+      return db.settings.drafts ? db.meta("draft:" + a.key + ":" + (a.story || "")) || "" : ""
+    case "draft": {
+      const r = db.get("rooms", a.key)
+      if (r && typeof a.text === "string" && db.settings.drafts)
+        db.set("draft:" + r.id + ":" + (a.story || ""), a.text)
+      return
+    }
+    case "readPosition":
+      if (markRead(db, a.key, a.last, a.anchor)) changed(a.key)
+      return
+    case "slots": {
+      if (a.op !== "list" && s.scheduler.live.has(a.key)) throw Error("请先等本轮结束")
+      const result = checkpoint(db, a.key, a.op, a.value)
+      if (a.op !== "list") changed()
+      return result
+    }
+    case "keyHint": {
+      if (!db.get("providers", a)) return ""
+      const key = (await s.api.secret(a)).key
+      return key && key.length >= 12 ? "••••" + key.slice(-6) : ""
+    }
+    case "charges": {
+      const m = db.message(a)
+      if (!m?.round) return []
+      return db.rows("SELECT body FROM requests WHERE json_extract(body,'$.round')=? order by time", m.round)
+    }
     case "capabilities":
       return media.saveActor(a.key, a.value)
     case "mediaRoom":

@@ -223,7 +223,14 @@ export function replay(db: Store, r: Room) {
 }
 export function controlStory(db: Store, r: Room, op: string, actor?: string, state?: string) {
   if (r.kind !== "group") throw Error("仅群聊支持情景模拟")
-  if (op === "start" && !r.story) r.story = newStory()
+  if (op === "pause" && r.story) {
+    r.paused = r.story
+    delete r.story
+  } else if (op === "resume" && r.paused && !r.story) {
+    r.story = r.paused
+    delete r.paused
+  } else if (op === "discard" && r.paused) delete r.paused
+  else if (op === "start" && !r.story && !r.paused) r.story = newStory()
   else if (op === "gm" && r.story) {
     if (!actor) delete r.story.gm
     else {
