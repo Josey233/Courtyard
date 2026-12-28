@@ -228,6 +228,32 @@ async function main() {
     servers[1].state.answer = "同意，配上刚烤好的点心吧。"
     servers[0].state.firstDelay = 1700
     servers[1].state.busyOnce = true
+    const input = p.locator(".composer textarea"),
+      list = p.locator(".mentionList")
+    await input.fill("你好世界")
+    await input.press("ArrowLeft")
+    await input.press("ArrowLeft")
+    await p.keyboard.insertText("@")
+    await list.waitFor()
+    const names = await list.getByRole("option").locator("b").allTextContents()
+    assert.equal(names.length, 2)
+    await input.press("ArrowDown")
+    await snap("mentions")
+    await input.press("Enter")
+    assert.equal(await input.inputValue(), "你好@" + names[1] + " 世界")
+    await input.fill("＠西")
+    await input.press("Tab")
+    assert.equal(await input.inputValue(), "@西窗 ")
+    await input.fill("@")
+    await input.press("ArrowUp")
+    assert.equal(await list.locator("[aria-selected=true] b").innerText(), names[1])
+    await input.press("Escape")
+    await list.waitFor({ state: "hidden" })
+    await input.fill("")
+    await p.getByTitle("提到成员", { exact: true }).click()
+    await list.getByRole("option").first().click()
+    assert.equal(await input.inputValue(), "@" + names[0] + " ")
+    console.log("Mention keyboard, cursor, fullwidth filter and mouse OK")
     await p.locator(".composer textarea").fill("@西窗 记住我喜欢红茶，周末喝点什么？")
     await p.locator(".composer textarea").press("Enter")
     const title = p.locator(".chatTitle .grow small")
@@ -243,6 +269,17 @@ async function main() {
     servers[0].state.firstDelay = 0
     console.log("First visible token timer and live retry countdown OK")
     await p.getByTitle("聊天背景").click()
+    await p.locator("dialog .selector").waitFor()
+    await snap("wallpaper")
+    assert.ok(
+      await p
+        .locator("dialog .selector button, dialog .sceneOptions button, dialog .chips button")
+        .evaluateAll(
+          (btns) =>
+            btns.length >= 12 &&
+            btns.every((b) => b.scrollHeight <= b.clientHeight + 1 && b.scrollWidth <= b.clientWidth + 1),
+        ),
+    )
     await p.locator(".sceneOptions button").nth(1).click()
     await p.waitForSelector('.miniScene .sceneArt[src*="night"]')
     assert.equal((await cmd("state")).value.settings.scene, "picnic")
@@ -318,7 +355,12 @@ async function main() {
       await p.getByLabel("自动朗读", { exact: true }).click()
       await p.getByLabel("自动朗读", { exact: true }).isChecked()
       await pause(200)
-      assert.ok(await q.locator(".visionChoice small").first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+      assert.ok(
+        await q
+          .locator(".visionChoice small")
+          .first()
+          .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+      )
       await snap("media-mode")
       await q.getByTitle("关闭", { exact: true }).click()
       servers[0].state.answer = "好。给你看。[[DRAW:杯子]]"

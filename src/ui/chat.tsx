@@ -454,6 +454,44 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   const running = ui.data.running[r.id]
   const available = (c: Character) => !r.story || (r.story.cast[c.id] ?? "在场") === "在场"
   const active = chars.filter(available)
+  const [mention, suggest] = useState<{ start: number; end: number; query: string; index: number }>()
+  const mentionList = useRef<HTMLDivElement>(null)
+  function lookup(el: HTMLTextAreaElement) {
+    const end = el.selectionStart
+    const match = el.value.slice(0, end).match(/[@＠]([^\s@＠，。！？、：；,.!?;:]*)$/u)
+    if (!match || end !== el.selectionEnd) return suggest(undefined)
+    const start = end - match[0].length
+    if (/[\w.+-]$/.test(el.value.slice(0, start))) return suggest(undefined)
+    suggest({ start, end, query: match[1].toLowerCase(), index: 0 })
+  }
+  const optionsForMention = mention
+    ? active.filter(
+        (c) =>
+          !r.muted.includes(c.id) &&
+          [c.name, c.nick, c.aliases].some((s) => s?.toLowerCase().includes(mention.query)),
+      )
+    : []
+  const focusIndex = mention && optionsForMention.length ? mention.index % optionsForMention.length : 0
+  const highlighted = optionsForMention[focusIndex]
+  useLayoutEffect(() => {
+    mentionList.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" })
+  }, [highlighted?.id, mention?.query])
+  function insert(text: string, start: number, end: number) {
+    const next = input.slice(0, start) + text + input.slice(end)
+    type(next)
+    suggest(undefined)
+    const el = area.current!
+    el.focus()
+    requestAnimationFrame(() => {
+      if (el.value !== next) return
+      el.setSelectionRange(start + text.length, start + text.length)
+      if (text.endsWith("@")) lookup(el)
+    })
+  }
+  function chooseMention(c: Character) {
+    if (mention)
+      insert("@" + c.name + (/\s/.test(input[mention.end] || "") ? "" : " "), mention.start, mention.end)
+  }
   const changeStory = async (op: string, actor?: string, state?: string) => {
     await call("story", { key: r.id, op, actor, state })
     if (op !== "adjust") {
@@ -527,6 +565,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     return call("send", { key: r.id, action })
   }
   async function submit() {
+    suggest(undefined)
     if (!input.trim()) return
     if (edit) await call("edit", { key: edit.id, text: input })
     else {
@@ -710,12 +749,72 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               </button>
             </div>
           )}
+          {highlighted && (
+            <div
+              ref={mentionList}
+              className="mentionList"
+              role="listbox"
+              id="mention-list"
+              aria-label="提到成员"
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <div>
+                提到成员 <small>↑ ↓ 选择　Enter 确定　Esc 关闭</small>
+              </div>
+              {optionsForMention.map((c, i) => (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  role="option"
+                  id={"mention-" + i}
+                  key={c.id}
+                  aria-selected={i === focusIndex}
+                  onClick={() => chooseMention(c)}
+                >
+                  <Avatar c={c} size={30} />
+                  <b>{c.name}</b>
+                  {c.nick && c.nick !== c.name && <small>{c.nick}</small>}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
+            aria-controls={highlighted ? "mention-list" : undefined}
+            aria-autocomplete="list"
+            aria-activedescendant={highlighted ? "mention-" + focusIndex : undefined}
             ref={area}
             placeholder="输入消息，@ 提到成员"
             value={input}
-            onChange={(e) => type(e.target.value)}
+            onBlur={() => suggest(undefined)}
+            onClick={(e) => lookup(e.currentTarget)}
+            onChange={(e) => {
+              type(e.target.value)
+              lookup(e.target)
+            }}
+            onKeyUp={(e) => {
+              if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) lookup(e.currentTarget)
+            }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                e.stopPropagation()
+                return
+              }
+              if (highlighted && mention && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                if (["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (e.key === "Escape") suggest(undefined)
+                  else if (e.key === "Enter" || e.key === "Tab") chooseMention(highlighted)
+                  else
+                    suggest({
+                      ...mention,
+                      index:
+                        (focusIndex + optionsForMention.length + (e.key === "ArrowDown" ? 1 : -1)) %
+                        optionsForMention.length,
+                    })
+                  return
+                }
+              }
               if (!e.nativeEvent.isComposing && e.key === "Enter" && !e.shiftKey && e.keyCode !== 229) {
                 e.preventDefault()
                 submit()
@@ -723,7 +822,22 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             }}
           />
           <div className="bar">
-            <button title="提到成员" onClick={() => menu("提到成员")}>
+            <button
+              title="提到成员"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const el = area.current!
+                if (highlighted) {
+                  suggest(undefined)
+                  return
+                }
+                insert(
+                  /[\w.+-]$/.test(input.slice(0, el.selectionStart)) ? " @" : "@",
+                  el.selectionStart,
+                  el.selectionEnd,
+                )
+              }}
+            >
               <AtSign />
             </button>
             <RoomMedia ui={ui} room={r} />
@@ -943,21 +1057,6 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               <p className="full">只邀请选中的成员，留空交给调度器。</p>
               <ToggleList items={options(active)} values={only} set={pick} />
             </div>
-          ) : popup === "提到成员" ? (
-            active.map((c) => (
-              <button
-                className="line"
-                key={c.id}
-                onClick={() => {
-                  type(input + "@" + c.name + " ")
-                  close()
-                  setTimeout(() => area.current?.focus(), 50)
-                }}
-              >
-                <Avatar c={c} />
-                {c.name}
-              </button>
-            ))
           ) : popup === "查找消息" ? (
             <>
               <label className="find">

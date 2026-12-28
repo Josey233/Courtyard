@@ -1,6 +1,6 @@
 # 庭院 Courtyard
 
-Windows 11 x64 私人聊天桌面应用 · 1.2.0
+Windows 11 x64 私人聊天桌面应用 · 1.2.1
 
 从源码构建后，在 **运行** 文件夹双击 **庭院.exe**。使用便携包时，先完整解压到有写权限的目录，再双击包内的 **庭院.exe**。请保留旁边的 DLL、resources 和 locales 文件夹。
 
@@ -56,6 +56,8 @@ Windows 11 x64 私人聊天桌面应用 · 1.2.0
 - [Google Cloud 密钥说明](https://docs.cloud.google.com/gemini/platform/models/start/api-keys?usertype=standard) · [Helium 模型文档](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium)
 
 ## 角色、房间与消息
+
+在输入框打 @ 或点下方的 @ 按钮，输入名字、昵称或别名筛选。用 ↑ ↓ 选人，回车或 Tab 插入，也可以直接点头像。按 Esc 收起名单。离场和被禁言的成员不会出现在名单里。
 
 - 每个角色绑定一个模型配置。调整角色的绑定保留角色 ID、旧发言、记忆和关系。修改共享模型配置会影响使用该配置的全部角色。也可以在角色页覆盖采样参数、上下文和预算。
 - 人格可以整段自由填写。可写明身份、语气、如何称呼用户、如何对待其他成员、擅长的话题和交往边界。兴趣字段也参与本地调度。不要在提示词中填写 API 密钥。
