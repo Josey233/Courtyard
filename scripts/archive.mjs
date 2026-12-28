@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 const stage = mkdtempSync(".work/package-")
-const name = "庭院-1.3.4-win-x64.zip"
+const name = "庭院-1.3.5-win-x64.zip"
 const folder = stage + "/庭院"
 mkdirSync(folder)
 if (
@@ -52,6 +52,10 @@ const bundle = [
   "ui.css",
   "ui.js",
   "art/night.png",
+  "art/tide.png",
+  "art/lantern.png",
+  "art/maple.png",
+  "art/snaps.png",
   "art/paper.png",
   "art/picnic.png",
   "art/snow.png",

@@ -16,7 +16,7 @@
 | --- | --- |
 | cards/Deepseek.jpg 及由此取得的头像 | 上善无形、ZipZipPipe、Courtyard 项目改绘。按下方 CC BY-NC-SA 4.0 分享 |
 | cards/ 下其余 12 张 JPG | Gemini、Gpt、Grok、Qwen、Claude、GLM、HunYuan、Kimi、MiniMax、Nolvelai（NovelAI）、SEED、Zcode。参考设计署名 ZipZipPipe，Courtyard 项目 AI 改绘，限署名非商业二创 |
-| picnic.png、night.png、snow.png、paper.png | Courtyard 项目 AI 场景与图案，涉及角色时沿用对应角色条件。凡含鲸鱼娘的改绘部分均适用下方 CC BY-NC-SA 4.0，其余参考设计保留原有条件。合成图请按非商业范围使用 |
+| picnic.png、night.png、snow.png、tide.png、lantern.png、maple.png、snaps.png、paper.png | Courtyard 项目 AI 场景与图案，涉及角色时沿用对应角色条件。凡含鲸鱼娘的改绘部分均适用下方 CC BY-NC-SA 4.0，其余参考设计保留原有条件。合成图请按非商业范围使用 |
 
 ### 鲸鱼娘及相关改作
 

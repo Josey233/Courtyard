@@ -588,6 +588,13 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
             {ui.data.characters.map((c) => (
               <button
                 key={c.id}
+                title={
+                  v.id && v.kind === "group"
+                    ? v.members.includes(c.id)
+                      ? "将" + c.name + "移出群聊"
+                      : "邀请" + c.name + "加入群聊"
+                    : undefined
+                }
                 aria-pressed={v.members.includes(c.id)}
                 className={"memberPick " + (v.members.includes(c.id) ? "chosen" : "")}
                 disabled={v.id && v.kind === "private"}

@@ -4,13 +4,12 @@ import gfm from "remark-gfm"
 import {
   Drama,
   Archive,
-  UserMinus,
+  Shuffle,
   Plus,
   AtSign,
   ChevronRight,
   ChevronDown,
   Search,
-  MessagesSquare,
   UsersRound,
   VolumeX,
   Volume2,
@@ -119,8 +118,22 @@ function Empty({ ui }: { ui: UI }) {
     </div>
   )
 }
-function DeleteChat({ ui, room, compact = false }: { ui: UI; room: Room | Retained; compact?: boolean }) {
-  const [open, show] = useState(false)
+function DeleteChat({
+  ui,
+  room,
+  compact = false,
+  dismiss,
+}: {
+  ui: UI
+  room: Room | Retained
+  compact?: boolean
+  dismiss?: () => void
+}) {
+  const [open, show] = useState(!!dismiss)
+  const close = () => {
+    show(false)
+    dismiss?.()
+  }
   const [history, keepHistory] = useState(false)
   const [memories, keepMemories] = useState(false)
   const retained = "history" in room
@@ -133,25 +146,27 @@ function DeleteChat({ ui, room, compact = false }: { ui: UI; room: Room | Retain
     if (!confirm("确认删除「" + room.name + "」？" + detail + "。删除后无法恢复为可聊天的会话。")) return
     await call("eraseChat", { key: room.id, history, memories })
     if (ui.room === room.id) ui.select(ui.data.rooms.find((x) => x.id !== room.id)?.id || "")
-    show(false)
+    close()
     toast(history || memories ? "已删除聊天，保留内容可在聊天列表顶部查看" : "已彻底删除")
   }
   return (
     <>
-      <button
-        title="彻底删除"
-        className="danger"
-        onClick={() => {
-          keepHistory(false)
-          keepMemories(false)
-          show(true)
-        }}
-      >
-        <Trash2 />
-        {!compact && "彻底删除"}
-      </button>
+      {!dismiss && (
+        <button
+          title="彻底删除"
+          className="danger"
+          onClick={() => {
+            keepHistory(false)
+            keepMemories(false)
+            show(true)
+          }}
+        >
+          <Trash2 />
+          {!compact && "彻底删除"}
+        </button>
+      )}
       {open && (
-        <Modal title={"删除「" + room.name + "」"} close={() => show(false)}>
+        <Modal title={"删除「" + room.name + "」"} close={close}>
           <p>
             {retained
               ? "请选择还要留下的内容。"
@@ -174,7 +189,7 @@ function DeleteChat({ ui, room, compact = false }: { ui: UI; room: Room | Retain
             <small className="full">
               不会删除角色卡、其他聊天、全局记忆、用量账单或共享语音缓存。已有的备份和导出文件不受影响。
             </small>
-            <button className="outline" onClick={() => show(false)}>
+            <button className="outline" onClick={close}>
               取消
             </button>
             <button className="outline danger" onClick={confirmDelete}>
@@ -252,10 +267,108 @@ export function Chat({ ui }: { ui: UI }) {
     [name, rename] = useState(""),
     [map, assign] = useState<Record<string, string>>({})
   const [archived, showArchive] = useState(false)
+  const [context, setContext] = useState<{ id: string; x: number; y: number }>()
+  const menuRoom = ui.data.rooms.find((x) => x.id === context?.id)
+  const [deleting, askDelete] = useState<Room>()
+  const menuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = menuRef.current
+    if (!el || !context) return
+    el.style.left = Math.max(6, Math.min(context.x, window.innerWidth - el.offsetWidth - 8)) + "px"
+    el.style.top = Math.max(6, Math.min(context.y, window.innerHeight - el.offsetHeight - 8)) + "px"
+    el.querySelector("button")?.focus({ preventScroll: true })
+    const close = () => setContext(undefined)
+    const outside = (event: Event) => {
+      if (!el.contains(event.target as Node)) close()
+    }
+    window.addEventListener("pointerdown", outside, true)
+    window.addEventListener("scroll", outside, true)
+    window.addEventListener("blur", close)
+    window.addEventListener("resize", close)
+    return () => {
+      window.removeEventListener("pointerdown", outside, true)
+      window.removeEventListener("scroll", outside, true)
+      window.removeEventListener("blur", close)
+      window.removeEventListener("resize", close)
+    }
+  }, [context])
+  async function dissolve(group: Room) {
+    setContext(undefined)
+    if (
+      !confirm(
+        "解散「" +
+          group.name +
+          "」？当前发言会停止，角色和其他聊天不受影响。记录保留，可在聊天列表顶部恢复。",
+      )
+    )
+      return
+    await call("dissolve", group.id)
+    if (ui.room === group.id) ui.select(ui.data.rooms.find((x) => x.id !== group.id)?.id || "")
+    toast("群聊已解散，可在聊天列表顶部恢复")
+  }
   const { rooms, characters } = ui.data
   const r = rooms.find((x) => x.id === ui.room)
   return (
     <div className="chatLayout">
+      {menuRoom && (
+        <div
+          ref={menuRef}
+          className="roomMenu"
+          role="menu"
+          aria-label={menuRoom.name}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setContext(undefined)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation()
+              setContext(undefined)
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault()
+              const buttons = Array.from(e.currentTarget.querySelectorAll("button"))
+              buttons[
+                (buttons.indexOf(document.activeElement as HTMLButtonElement) +
+                  (e.key === "ArrowDown" ? 1 : -1) +
+                  buttons.length) %
+                  buttons.length
+              ].focus()
+            }
+          }}
+        >
+          <small>{menuRoom.name}</small>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setContext(undefined)
+              ui.open("rooms", menuRoom)
+            }}
+          >
+            <Settings2 />
+            {menuRoom.kind === "group" ? "管理成员" : "编辑私聊"}
+          </button>
+          {menuRoom.kind === "group" && (
+            <button role="menuitem" onClick={() => dissolve(menuRoom)}>
+              <Archive />
+              解散群聊
+            </button>
+          )}
+          <button
+            role="menuitem"
+            className="danger"
+            onClick={() => {
+              setContext(undefined)
+              askDelete(menuRoom)
+            }}
+          >
+            <Trash2 />
+            彻底删除
+          </button>
+        </div>
+      )}
+      {deleting && (
+        <DeleteChat key={"delete:" + deleting.id} ui={ui} room={deleting} dismiss={() => askDelete(undefined)} />
+      )}
       <aside className="rooms">
         <header>
           <h2>聊天</h2>
@@ -345,6 +458,12 @@ export function Chat({ ui }: { ui: UI }) {
               <button
                 className={"roomRow " + (x.id === ui.room ? "selected" : "")}
                 key={x.id}
+                aria-haspopup="menu"
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  setContext({ id: x.id, x: e.clientX || rect.left + 32, y: e.clientY || rect.bottom })
+                }}
                 onClick={() => ui.select(x.id)}
               >
                 {x.kind === "group" ? (
@@ -901,40 +1020,18 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   useEffect(() => {
     pick((old) => old.filter((k) => r.members.includes(k) && !r.muted.includes(k)))
   }, [r.members.join(","), r.muted.join(",")])
-  async function dissolve() {
-    if (
-      !confirm(
-        "解散「" +
-          r.name +
-          "」？当前发言会停止，角色和其他聊天不受影响。记录保留，可在聊天列表顶部的「已解散的群聊」中恢复。",
-      )
-    )
-      return
-    await call("dissolve", r.id)
-    ui.select(ui.data.rooms.find((x) => x.id !== r.id)?.id || "")
-    toast("群聊已解散，可在聊天列表顶部恢复")
-  }
-  async function removeMember(c: Character) {
-    if (r.members.length === 1) {
-      toast("这是最后一位成员。可以先添加其他角色，或直接解散群聊。")
-      return
-    }
-    if (
-      !confirm(
-        "把「" +
-          c.name +
-          "」移出「" +
-          r.name +
-          "」？" +
-          (running ? "当前发言会停止。" : "") +
-          "保留旧消息和角色卡，其他聊天不受影响。",
-      )
-    )
-      return
-    await call("save", { kind: "rooms", value: { ...r, members: r.members.filter((id) => id !== c.id) } })
-    toast("已将" + c.name + "移出本群")
-  }
   const close = () => menu("")
+  const recent = messages.findLast((m) => m.state === "done" && !m.excluded && m.story === r.story?.id)
+  const canFollow =
+    recent &&
+    active.some(
+      (c) =>
+        c.id !== recent.author &&
+        !r.muted.includes(c.id) &&
+        ui.data.providers.some(
+          (p) => p.enabled && p.id === ui.data.profiles.find((m) => m.id === c.profile)?.provider,
+        ),
+    )
   const art = roomArt(r, ui)
   return (
     <>
@@ -1262,15 +1359,6 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                   >
                     <MessageCirclePlus />
                   </button>
-                  {r.kind === "group" && (
-                    <button
-                      className="danger"
-                      title={"将" + c.name + "移出群聊"}
-                      onClick={() => removeMember(c)}
-                    >
-                      <UserMinus />
-                    </button>
-                  )}
                 </div>
               )
             })}
@@ -1281,21 +1369,18 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               {r.kind === "group" ? "管理成员" : "编辑私聊"}
             </button>
             {r.kind === "group" && (
-              <button className="outline danger" onClick={dissolve}>
-                解散群聊
+              <button
+                className="outline"
+                disabled={!!running || !canFollow}
+                title="随机邀请一位在场且未禁言的其他成员"
+                onClick={() => send({ more: true, limit: 1 })}
+              >
+                <Shuffle />
+                随机接话
               </button>
             )}
           </div>
-          <button
-            className="outline"
-            disabled={!!running || !messages.length || active.length < 2}
-            onClick={() => send({ more: true, limit: 1 })}
-          >
-            <MessagesSquare />
-            让其他成员接话
-          </button>
-          <DeleteChat ui={ui} room={r} />
-          <Postcard art={art} key={art.key} />
+          <Postcard members={chars} art={art} key={art.key} />
           {ui.data.settings.debug && (
             <button
               onClick={async () => {

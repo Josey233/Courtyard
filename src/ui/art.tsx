@@ -17,6 +17,9 @@ export const scenes = [
   { key: "picnic", name: "玫瑰茶会", people: [3, 5, 0, 1, 2, 4], charm: "cake" as const },
   { key: "night", name: "星夜书房", people: [6, 8, 10, 12], charm: "moon" as const },
   { key: "snow", name: "冬日面包房", people: [7, 9, 11], charm: "penguin" as const },
+  { key: "tide", name: "鲸海漫游", people: [3, 0, 1], charm: "whale" as const },
+  { key: "lantern", name: "花灯夜游", people: [4, 6, 2, 8], charm: "fan" as const },
+  { key: "maple", name: "枫林写生", people: [7, 5, 9], charm: "quill" as const },
 ]
 export function sceneOf(key?: string) {
   return scenes.find((x) => x.key === key) || scenes[0]
@@ -147,8 +150,16 @@ export function PortraitSelector({ value, choose }: { value: string; choose: (v:
     </>
   )
 }
+function snapStyle(index: number) {
+  return {
+    backgroundImage: "url(art/snaps.png)",
+    backgroundSize: "505% 202%",
+    backgroundPosition: (index % 5) * 25 + "% " + (index < 5 ? 0 : 100) + "%",
+  }
+}
 export function Album({ ui }: { ui: UI }) {
   const [index, set] = useState<number | null>(null)
+  const [photo, showPhoto] = useState<number | null>(null)
   const scene = sceneOf(ui.data.settings.scene)
   return (
     <div className="page album">
@@ -183,6 +194,38 @@ export function Album({ ui }: { ui: UI }) {
           </div>
         </section>
       ))}
+      <section className="albumGroup">
+        <h3>
+          庭院拍立得 <small>{residents.length}</small>
+        </h3>
+        <div className="photoGrid">
+          {residents.map((c, i) => (
+            <button key={c.file} title={"放大拍立得 · " + c.label} onClick={() => showPhoto(i)}>
+              <span style={snapStyle(c.index)} />
+              <b>{c.label}</b>
+            </button>
+          ))}
+        </div>
+      </section>
+      {photo !== null && (
+        <Modal title={residents[photo].label + " · 庭院拍立得"} close={() => showPhoto(null)}>
+          <div className="photoLarge" style={snapStyle(residents[photo].index)} />
+          <div className="galleryFoot">
+            <button
+              title="上一张"
+              onClick={() => showPhoto((photo + residents.length - 1) % residents.length)}
+            >
+              <ArrowLeft />
+            </button>
+            <small>
+              {photo + 1} / {residents.length}
+            </small>
+            <button title="下一张" onClick={() => showPhoto((photo + 1) % residents.length)}>
+              <ArrowRight />
+            </button>
+          </div>
+        </Modal>
+      )}
       <details className="artCredits">
         <summary>美术署名与使用范围 · 非商业二创</summary>
         <p>
@@ -285,7 +328,17 @@ export function roomArt(r: Room, ui: UI) {
   const index = /^cast\d+$/.test(key) ? Number(key.slice(4)) : -1
   const at = cast[index] ? index : -1
   const shade =
-    hues[at] || ({ picnic: "#8965d9", snow: "#c45161", night: "#5157b5" } as Record<string, string>)[key]
+    hues[at] ||
+    (
+      {
+        picnic: "#8965d9",
+        snow: "#c45161",
+        night: "#5157b5",
+        tide: "#218798",
+        lantern: "#b54c55",
+        maple: "#ab6323",
+      } as Record<string, string>
+    )[key]
   return { key, at, shade }
 }
 type Art = ReturnType<typeof roomArt>
@@ -298,21 +351,31 @@ function closeup(at: number, pose: number) {
     backgroundPosition: ((c.x[pose] - width / 2) / (1536 - width)) * 100 + "% 17%",
   }
 }
-export function Postcard({ art }: { art: Art }) {
+export function Postcard({ art, members }: { art: Art; members: { portrait?: string }[] }) {
   const [step, flip] = useState(0)
   if (!art.shade) return <i />
-  const group = art.at >= 0 ? [art.at] : sceneOf(art.key).people
+  const present = [
+    ...new Set(
+      members.flatMap((c) => {
+        const portrait = findPortrait(c.portrait)
+        return portrait ? [portrait.index] : []
+      }),
+    ),
+  ]
+  const group = art.at >= 0 ? [art.at] : present.length ? present : sceneOf(art.key).people
   const at = group[step % group.length],
-    pose = Math.floor(step / group.length) % 3
+    pose = at < 10 ? (Math.floor(step / group.length) % 4) - 1 : Math.floor(step / group.length) % 3
   const person = cast[at]
   return (
     <div className="postcardSlot">
       <button
         className="postcard"
-        title={"换一张贴画 · " + person.label + " · " + person.poses.split(" ")[pose]}
+        title={
+          "换一张贴画 · " + person.label + " · " + (pose < 0 ? "庭院拍立得" : person.poses.split(" ")[pose])
+        }
         onClick={() => flip(step + 1)}
       >
-        <span key={step} style={closeup(at, pose)} />
+        <span key={step} style={pose < 0 ? snapStyle(at) : closeup(at, pose)} />
         <b>
           ✧　{person.label}　<RefreshCw />
         </b>

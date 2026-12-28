@@ -359,7 +359,7 @@ article.mine .avatar {
   z-index: 1;
 }
 .postcard span {
-  width: min(158px, 65cqh - 52px);
+  width: min(170px, 74cqh - 60px, 86cqw);
   aspect-ratio: 4/5;
   animation: develop 0.3s ease;
   box-shadow: inset 0 0 0 1px #e6dbcd99;
@@ -382,7 +382,7 @@ article.mine .avatar {
     margin-bottom: 8px;
   }
   .postcard span {
-    width: calc(72cqh - 46px);
+    width: min(75cqh - 42px, 86cqw);
   }
   .postcard b {
     font-size: 13px;

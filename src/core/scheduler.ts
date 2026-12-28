@@ -143,7 +143,7 @@ export class Scheduler {
     if (redo && (!inStory(room, redo) || redo.excluded)) throw Error("不能重新生成其他场景或剧情外的消息")
     if (action.reply && this.db.message(action.reply)?.room !== key) throw Error("引用不属于当前聊天")
     this.stop(key)
-    const limit = redo ? 1 : Math.max(1, Math.min(Math.floor(action.limit || s.replies), 50))
+    const limit = redo || action.more ? 1 : Math.max(1, Math.min(Math.floor(action.limit || s.replies), 50))
     const mode = action.discussion
     const requestCap = mode ? Math.min(s.requests, Math.max(1, action.requests || s.requests)) : s.requests
     const costCap = mode ? Math.min(s.roundCost || Infinity, action.cost || s.roundCost || 0) : s.roundCost
@@ -317,6 +317,12 @@ export class Scheduler {
           }
           return true
         })
+      if (action.more && members.length) {
+        // A manual hand-off is one local draw, independent of topic ranking and the optional judge.
+        const next = members[Math.floor(Math.random() * members.length)]
+        members = [next]
+        only = [next.id]
+      }
       if (!members.length && !round.errors.length && !planned)
         round.errors.push(
           room.story

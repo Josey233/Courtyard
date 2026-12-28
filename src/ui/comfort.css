@@ -148,3 +148,75 @@
 .memberPick.chosen {
   border-color: var(--green);
 }
+
+.roomMenu {
+  position: fixed;
+  z-index: 1000;
+  display: grid;
+  width: 192px;
+  padding: 6px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px #21133126;
+}
+.roomMenu small {
+  padding: 7px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.roomMenu button {
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 9px;
+}
+.roomMenu button:is(:focus-visible, :hover) {
+  background: var(--hover);
+}
+.roomMenu .danger {
+  color: #d35161;
+}
+.photoGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+}
+.photoGrid button {
+  flex-direction: column;
+  background: #fffcf5;
+  color: #735d79;
+  padding: 7px 7px 10px;
+  border: 1px solid #ebdfd7;
+  border-radius: 4px;
+  box-shadow: var(--shade);
+  font: italic bold 15px Georgia;
+  transform: rotate(-1deg);
+}
+.photoGrid button:nth-child(even) {
+  transform: rotate(1deg);
+}
+.photoGrid button:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 6px 16px #38175522;
+}
+.photoGrid span,
+.photoLarge {
+  width: 100%;
+  aspect-ratio: 4/5;
+  display: block;
+}
+.photoLarge {
+  width: min(350px, 50vh, 100%);
+  margin: auto;
+}
+@media (max-width: 850px) {
+  .photoGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

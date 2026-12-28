@@ -1052,3 +1052,12 @@ test("删除聊天 · 四种保留组合、关联索引、附件和其他会话"
   assert.equal(db.history(room.id).length, 1)
   assert.ok(db.get("characters", "c0"))
 })
+
+test("随机接话只邀请一人，跳过上一位和被禁言的成员", async (t) => {
+  const { db, sch, room, run } = await setup(t)
+  db.put("rooms", { ...room, muted: ["c2"] })
+  await run("你好", ["c0"])
+  const r = await sch.run(room.id, { more: true, limit: 5 })
+  assert.deepEqual(r.spoken, ["c1"])
+  assert.equal(r.requests, 1)
+})
