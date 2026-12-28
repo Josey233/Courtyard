@@ -194,11 +194,24 @@ export class Service {
       const m = { ...fields(profileDefaults, v), name, id: key }
       if (!db.get("providers", m.provider)) throw Error("请选择连接")
       validate(m)
+      for (const c of db.all("characters")) {
+        if (!c.fallbackProfile || (c.profile !== key && c.fallbackProfile !== key)) continue
+        const other = db.get("profiles", c.profile === key ? c.fallbackProfile : c.profile)
+        if (other && (other.provider !== m.provider || other.model.trim() === m.model.trim()))
+          throw Error("请先调整「" + c.name + "」的备用模型，主备需为同一连接下的不同模型")
+      }
       db.put(kind, m)
     } else if (kind === "characters") {
       const c: Character = { ...fields(charDefaults, v), name, id: key }
       const m = db.get("profiles", c.profile)
       if (!m) throw Error("请选择已配置的模型")
+      if (![0, 1, 2].includes(c.fallbackRetries)) throw Error("切换前重试次数应为 0、1 或 2")
+      if (c.fallbackProfile) {
+        const backup = db.get("profiles", c.fallbackProfile)
+        if (!backup || backup.provider !== m.provider || backup.model.trim() === m.model.trim())
+          throw Error("请在同一连接下选择不同的备用模型")
+        c.flashFallback = false
+      }
       if (c.avatar && !/^data:image\/(png|jpeg|webp);base64,/.test(c.avatar))
         throw Error("头像需要 PNG、JPEG 或 WebP")
       if (db.all(kind).some((x) => x.id !== key && x.name === name))
@@ -281,7 +294,7 @@ export class Service {
       throw Error("请先删除或调整关联模型")
     if (
       kind === "profiles" &&
-      (db.all("characters").some((x) => x.profile === key) ||
+      (db.all("characters").some((x) => x.profile === key || x.fallbackProfile === key) ||
         [db.settings.extract, db.settings.digest, db.settings.embed, db.settings.judge].includes(key))
     )
       throw Error("请先更换角色或设置中的绑定")
@@ -416,7 +429,7 @@ export class Service {
   exportData(kind: string, key: string) {
     if (kind === "card") {
       const c = this.db.get("characters", key)!
-      return { ...c, id: "", profile: "" }
+      return { ...c, id: "", profile: "", fallbackProfile: "", flashFallback: false }
     }
     if (kind === "room") return { room: this.db.get("rooms", key), messages: this.db.history(key) }
     if (kind === "memories") return this.db.all("memories")

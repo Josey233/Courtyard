@@ -270,6 +270,13 @@ function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) =
   const [versions, history] = useState<any[]>([])
   const [provider, choose] = useState(ui.data.profiles.find((x) => x.id === v.profile)?.provider || "")
   const m = ui.data.profiles.find((x) => x.id === v.profile)
+  const preset =
+    m?.model.trim() === "gemini-helium" &&
+    ui.data.providers.some((x) => x.id === m.provider && x.protocol === "vertex")
+  const alternatives = ui.data.profiles.filter(
+    (x) => x.provider === m?.provider && x.model.trim() !== m.model.trim(),
+  )
+  const selected = v.fallbackProfile || (preset && v.flashFallback ? "preset" : "")
   const ov = form(v.override, (o) => patch("override", o))
   return (
     <>
@@ -365,6 +372,8 @@ function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) =
             choose(e.target.value)
             set({
               ...v,
+              flashFallback: false,
+              fallbackProfile: "",
               profile: ui.data.profiles.find((x) => x.provider === e.target.value)?.id || "",
               override: {},
             })
@@ -378,13 +387,69 @@ function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) =
           ))}
         </select>
       </label>
-      {f("profile", "绑定模型", [
-        ["", "请选择模型配置"],
-        ...options(ui.data.profiles.filter((x) => !provider || x.provider === provider)),
-      ])}
-      {m?.model.trim() === "gemini-helium" &&
-        ui.data.providers.some((p) => p.id === m.provider && p.protocol === "vertex") &&
-        f("flashFallback", "429 重试两次后临时用 3.8 Flash", "bool")}
+      <label>
+        绑定模型
+        <select
+          value={v.profile}
+          onChange={(e) =>
+            set({ ...v, profile: e.target.value, flashFallback: false, fallbackProfile: "", override: {} })
+          }
+        >
+          <option value="">请选择模型配置</option>
+          {ui.data.profiles
+            .filter((x) => !provider || x.provider === provider)
+            .map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+        </select>
+      </label>
+      {m && (
+        <>
+          <label>
+            备用模型
+            <select
+              value={selected}
+              onChange={(e) =>
+                set({
+                  ...v,
+                  flashFallback: e.target.value === "preset",
+                  fallbackProfile: e.target.value === "preset" ? "" : e.target.value,
+                })
+              }
+            >
+              <option value="">关闭</option>
+              {preset && <option value="preset">3.8 Flash（内置，仅 429）</option>}
+              {alternatives.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name === x.model ? x.name : x.name + " · " + x.model}
+                </option>
+              ))}
+            </select>
+          </label>
+          {selected && (
+            <label>
+              何时切换
+              <select
+                value={v.fallbackRetries ?? 2}
+                onChange={(e) => patch("fallbackRetries", Number(e.target.value))}
+              >
+                <option value="0">直接切换</option>
+                <option value="1">重试一次后</option>
+                <option value="2">重试两次后</option>
+              </select>
+            </label>
+          )}
+          <small className="full">
+            {selected
+              ? "遇到 " +
+                (selected === "preset" ? "429 限流" : "429 限流或 503 服务繁忙") +
+                " 时，备用模型只试一次，下一条自动换回。余额不足或已出字时不切换。"
+              : "只列出同一连接的备用模型。可在「连接」里添加模型。"}
+          </small>
+        </>
+      )}
       {f(
         "persona",
         "人格与系统提示词",

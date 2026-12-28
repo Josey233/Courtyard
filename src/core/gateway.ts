@@ -13,7 +13,7 @@ export type Context = {
   signal: AbortSignal
   deadline?: number
   notifyWait?: (msg: string, until: number) => void
-  onAttempt?: (start: number, model?: string, recovering?: boolean) => void
+  onAttempt?: (start: number, model?: string, recovering?: boolean, temporary?: boolean) => void
 }
 export interface Vault {
   seal: (v: string) => Promise<string>
@@ -70,6 +70,7 @@ export class Gateway {
     job: Job,
     t: Prompt,
     charge?: { price: string; units: number; round?: string; cap?: number },
+    temporary = false,
   ) {
     const s = this.db.settings,
       now = Date.now(),
@@ -92,6 +93,7 @@ export class Gateway {
           ) +
           t.history.filter((l) => l.image).length * 1024
     const output = charge ? 0 : job === "向量" || job === "模型列表" ? 0 : m.max
+    if (temporary && input + output > m.context) throw Error("备用模型上下文不足，请选择更大上下文的模型")
     const estimate = charge
       ? { gross: Number(charge.price), cost: Number(charge.price), unknown: charge.price === "" }
       : price(p, m, { input, output }, all)
@@ -171,19 +173,15 @@ export class Gateway {
     c.signal.throwIfAborted()
     this.active.set(p.id, active() + 1)
     try {
-      const canSwitch =
-        job === "聊天" &&
-        c.actor?.flashFallback &&
+      const actor = job === "聊天" ? c.actor : undefined
+      const backup = actor?.fallbackProfile ? this.db.get("profiles", actor.fallbackProfile) : undefined
+      const preset =
+        actor?.flashFallback &&
+        !actor.fallbackProfile &&
         p.protocol === "vertex" &&
         m.model.trim() === "gemini-helium"
-      let flash = false,
-        throttled = 0
-      let recovering = false
-      let waitMs = 0,
-        notice = ""
-      for (let i = 0; ; i++) {
-        if (flash) {
-          m = {
+      const target = preset
+        ? {
             ...m,
             model: "gemini-3.8-flash",
             priced: false,
@@ -192,8 +190,30 @@ export class Gateway {
             priceIn: 0,
             priceOut: 0,
           }
+        : backup && backup.provider === p.id && backup.model.trim() !== m.model.trim()
+          ? backup
+          : undefined
+      const retries = actor?.fallbackRetries ?? 2
+      let temporary = false,
+        throttled = 0
+      let recovering = false
+      let waitMs = 0,
+        notice = ""
+      for (let i = 0; ; i++) {
+        if (temporary && target && actor) {
+          m = target
           if (m.confirm && !(await this.vault.confirm(p.name + " / " + m.model + " · 临时回复")))
-            throw Error("已放弃临时调用 Flash")
+            throw Error("已放弃备用模型调用")
+          const current = this.db.get("characters", actor.id)
+          if (
+            !current ||
+            current.profile !== actor.profile ||
+            current.fallbackProfile !== actor.fallbackProfile ||
+            current.flashFallback !== actor.flashFallback ||
+            (backup && JSON.stringify(this.db.get("profiles", backup.id)) !== JSON.stringify(backup))
+          )
+            throw Error("备用配置已变更，请重试")
+          if (Date.now() >= (c.deadline ?? Infinity)) throw Error("本轮时间已用尽")
         } else if (i) {
           const ms = waitMs || Math.min(5000, 300 * 2 ** i)
           if (job === "聊天") c.notifyWait?.(notice || "重试（" + i + "/" + p.retries + "）", Date.now() + ms)
@@ -208,13 +228,13 @@ export class Gateway {
           !this.db.get("providers", p.id)?.enabled
         )
           throw Error("连接配置已变更，请重试")
-        const row = this.reserve(m, p, c, job, t),
+        const row = this.reserve(m, p, c, job, t, undefined, temporary),
           meter: Meter = {},
           timeout = AbortSignal.timeout(Math.max(1, p.timeout * 1000))
         const signal = AbortSignal.any([c.signal, timeout])
         let text = ""
         try {
-          if (job === "聊天") c.onAttempt?.(row.time, canSwitch ? m.model : undefined, recovering)
+          if (job === "聊天") c.onAttempt?.(row.time, target ? m.model : undefined, recovering, temporary)
           const answer = await send(
             p,
             m,
@@ -228,6 +248,7 @@ export class Gateway {
               delta(s)
             },
             meter,
+            !!target,
           )
           signal.throwIfAborted()
           row.status = "成功"
@@ -236,6 +257,7 @@ export class Gateway {
           const reason = c.signal.aborted ? "已取消" : timeout.aborted ? "请求超时" : (e as Error).message
           row.status = reason
           if (job === "质量检测" || job === "主持") throw Error(reason)
+          if (temporary) throw Error("备用模型 " + m.model + " 回复失败 · " + reason)
           if (recovering) throw Error("补答失败 · " + reason)
           if (
             e instanceof ReasoningOnly &&
@@ -264,21 +286,20 @@ export class Gateway {
             }
             continue
           }
-          if (flash) throw Error("3.8 Flash 临时回复失败 · " + reason)
           if (e instanceof RemoteError && e.limit) {
-            const eligible429 =
-              canSwitch && e.limit.status === 429 && (e.limit.retry || e.limit.kind === "unknown")
-            if (eligible429 && !text && !signal.aborted) {
-              throttled++
-              if (throttled === 3 && i === 2) {
-                if (c.round && c.round.requests >= (c.round.requestCap || this.db.settings.requests))
-                  throw Error(reason + "，本轮请求次数已用尽")
-                flash = true
-                row.status = reason + "，本次改用 3.8 Flash"
-                continue
-              }
+            const eligible =
+              target &&
+              (e.limit.status === 429 || (!preset && e.limit.status === 503)) &&
+              (e.limit.retry || e.limit.kind === "unknown")
+            const maxRetries = eligible ? retries : 2
+            if (eligible && !text && !signal.aborted && ++throttled === retries + 1 && i === retries) {
+              if (c.round && c.round.requests >= (c.round.requestCap || this.db.settings.requests))
+                throw Error(reason + "，本轮请求次数已用尽")
+              temporary = true
+              row.status = reason + "，本次改用 " + target.model
+              continue
             }
-            if (c.signal.aborted || timeout.aborted || text || (!e.limit.retry && !eligible429) || i >= 2)
+            if (signal.aborted || text || (!e.limit.retry && !eligible) || i >= maxRetries)
               throw Error(reason + (i >= 2 && e.limit.retry ? "，已重试两次" : ""))
             if (c.round && c.round.requests >= (c.round.requestCap || this.db.settings.requests))
               throw Error(reason + "，本轮请求次数已用尽")
@@ -286,9 +307,14 @@ export class Gateway {
             const seconds = Math.ceil(waitMs / 1000)
             if (waitMs > 60000 || Date.now() + waitMs >= (c.deadline ?? Infinity))
               throw Error(reason + "，建议 " + seconds + " 秒后再试")
-            const suffix = seconds + " 秒后重试（" + (i + 1) + "/2）"
+            const suffix = seconds + " 秒后重试（" + (i + 1) + "/" + maxRetries + "）"
             notice =
-              (e.limit.kind === "unknown" ? "限流原因未明" : e.limit.label) + " · 重试（" + (i + 1) + "/2）"
+              (e.limit.kind === "unknown" ? "限流原因未明" : e.limit.label) +
+              " · 重试（" +
+              (i + 1) +
+              "/" +
+              maxRetries +
+              "）"
             row.status = reason + "，" + suffix
             continue
           }

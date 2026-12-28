@@ -220,6 +220,7 @@ export async function send(
   signal: AbortSignal,
   delta: (s: string) => void,
   u: Meter,
+  classifyFailures = false,
 ) {
   const { path, body } = encode(p, m, t, job)
   const google = p.protocol === "vertex" || p.protocol === "gemini"
@@ -272,7 +273,7 @@ export async function send(
           503: "服务不可用",
         }
       const detail = await res.text()
-      if (google && (status === 429 || status === 503))
+      if ((google || classifyFailures) && (status === 429 || status === 503))
         throw limited(status, detail, res.headers.get("retry-after"))
       if (google && [402, 403].includes(status)) {
         const err = limited(status, detail)
@@ -299,7 +300,7 @@ export async function send(
       finish = ""
     const collect = (e: any) => {
       finish = e.choices?.[0]?.finish_reason || finish
-      return parse(e, u, google)
+      return parse(e, u, google || classifyFailures)
     }
     const append = (s: string) => {
       if (s) {
@@ -318,7 +319,7 @@ export async function send(
         return JSON.stringify(ids)
       }
       if (job === "向量") {
-        parse(e, u, google)
+        parse(e, u, google || classifyFailures)
         const vec = e.data?.[0]?.embedding ?? e.embedding?.values
         if (!Array.isArray(vec) || !vec.length || !vec.every(Number.isFinite))
           throw new RemoteError("向量格式错误")

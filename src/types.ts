@@ -54,6 +54,8 @@ export type Profile = typeof profileDefaults & { id: string }
 export const charDefaults = {
   isolatedPrivate: false,
   flashFallback: false,
+  fallbackProfile: "",
+  fallbackRetries: 2,
   name: "",
   nick: "",
   aliases: "",
@@ -117,6 +119,7 @@ export type Message = {
   corrections?: Record<string, Presence>
   firstMs?: number
   model?: string
+  temporary?: boolean
   id: string
   room: string
   round: string

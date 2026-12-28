@@ -422,17 +422,12 @@ export class Scheduler {
             message: messageId,
             actor: c,
             addressed: planned || addressed.includes(c.id) || only?.length === 1,
-            onAttempt: (start: number, model?: string, recovering?: boolean) => {
+            onAttempt: (start: number, model?: string, recovering?: boolean, temporary?: boolean) => {
               if (this.live.get(key) !== l) return
               draft.model = model
+              draft.temporary = temporary
               l.clock = { kind: "first", at: start }
-              l.who =
-                c.name +
-                (recovering
-                  ? " · 原模型补答中"
-                  : model === "gemini-3.8-flash"
-                    ? " · Helium 限流，临时使用 3.8 Flash"
-                    : "")
+              l.who = c.name + (recovering ? " · 原模型补答中" : temporary ? " · 临时使用 " + model : "")
               this.change(key)
             },
             notifyWait: (message: string, until: number) => {

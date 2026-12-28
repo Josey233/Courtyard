@@ -292,7 +292,13 @@ function MessageItem({
             </small>
           )}
           {m.model && (
-            <small title={m.model}>{m.model === "gemini-3.8-flash" ? "3.8 Flash · 临时" : "Helium"}</small>
+            <small
+              title={m.model}
+              style={{ maxWidth: "18em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {(m.temporary ?? m.model === "gemini-3.8-flash") ? "临时 · " : ""}
+              {m.model.split("/").pop()}
+            </small>
           )}
           {m.state !== "done" && <em>{m.state === "writing" ? "正在输入…" : "已中断"}</em>}
         </div>

@@ -145,6 +145,47 @@ test("模拟控制 · 手动修正、编辑回滚、分支和原始禁言", asyn
   assert.deepEqual(now().muted, ["c2"])
   assert.equal(now().story, undefined)
 })
+test("自选备用 · 只切一条，按实际模型计费，拒绝跨连接或重复绑定", async (t) => {
+  const { db, api, chars, run, room, servers } = await setup(t)
+  const svc = new Service(db, api.vault, () => {})
+  const backup = db.put("profiles", {
+    ...db.get("profiles", "m0")!,
+    id: "spare",
+    name: "备用",
+    model: "lite",
+    temperature: "0.7",
+    priced: true,
+    priceIn: 2,
+  })
+  const actor = { ...chars[0], fallbackProfile: backup.id, fallbackRetries: 0 }
+  for (const bad of ["m0", "m1", "missing"])
+    await assert.rejects(svc.save("characters", { ...actor, fallbackProfile: bad }), /同一连接/)
+  await svc.save("characters", actor)
+  assert.throws(() => svc.remove("profiles", backup.id), /绑定/)
+  await assert.rejects(svc.save("profiles", { ...backup, provider: "p1" }), /主备/)
+  assert.equal((svc.exportData("card", actor.id) as any).fallbackProfile, "")
+  const ask = () => run("@甲 你好", ["c0"])
+  servers[0].state.busyOnce = true
+  const res = await ask()
+  assert.equal(res.requests, 2, JSON.stringify(res))
+  assert.deepEqual(
+    servers[0].logs.map((x) => x.body.model),
+    ["model-0", "lite"],
+  )
+  assert.equal(servers[0].logs[1].body.temperature, 0.7)
+  assert.equal(db.history(room.id).at(-1)?.temporary, true)
+  assert.ok(db.usages().some((x) => x.model === "lite" && x.cost > 0))
+  assert.equal((await ask()).requests, 1)
+  assert.equal(db.history(room.id).at(-1)?.model, "model-0")
+  assert.equal(db.history(room.id).at(-1)?.temporary, false)
+  servers[0].state.failure = "503"
+  const failed = await ask()
+  assert.equal(failed.requests, 2)
+  assert.match(failed.errors.join(), /备用模型/)
+  servers[0].state.failure = "401"
+  assert.equal((await ask()).requests, 1)
+  assert.equal(servers[1].logs.length, 0)
+})
 test("01 独立 HTTP 服务 · 三协议/三地址/三密钥/参数", async (t) => {
   const { run, servers, db } = await setup(t)
   const r = await run("@甲 你好", ["c0", "c1", "c2"])
