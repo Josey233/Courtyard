@@ -37,7 +37,7 @@ import {
   type Item,
   Frame,
 } from "./kit"
-import { cacheStats } from "../cacheUsage"
+import { cacheStats, modelGroups, modelKey, usageSince } from "../cacheUsage"
 import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
@@ -593,6 +593,128 @@ const dimensions = {
   id: "单次请求",
 }
 type Dim = keyof typeof dimensions
+function CacheReport({
+  rows,
+  choose,
+  selected,
+}: {
+  rows: Usage[]
+  choose: (key: string) => void
+  selected: string
+}) {
+  const c = cacheStats(rows.filter((u) => u.task === "聊天"))
+  const groups = modelGroups(rows).filter((x) => x.stats.total)
+  const fmt = (n: number) => (c.reported ? n.toLocaleString() : "—")
+  return (
+    <section className="cacheReport" aria-label="聊天缓存分析">
+      <div className="cacheMetrics">
+        <div>
+          <small>聊天缓存命中率</small>
+          <strong>{c.rate}</strong>
+          {c.input > 0 && <progress aria-label="输入命中比例" value={c.hits} max={c.input} />}
+        </div>
+        <div>
+          <small>命中 / 未命中 tokens</small>
+          <strong>
+            {fmt(c.hits)} / {fmt(c.misses)}
+          </strong>
+          <small>可统计输入 {fmt(c.input)}</small>
+        </div>
+        <div>
+          <small>有命中的请求</small>
+          <strong>{c.requestRate}</strong>
+          <small>
+            {c.hitRequests} / {c.reported} 次已上报
+          </small>
+        </div>
+        <div>
+          <small>缓存用量上报</small>
+          <strong>
+            {c.reported} / {c.total} 次
+          </strong>
+          <small>未上报 {c.unknown} 次</small>
+        </div>
+      </div>
+      {c.unknown > 0 && (
+        <p className="cacheNote">
+          {c.reported
+            ? "部分请求缺少数据，比例只代表已上报的请求。"
+            : "这些聊天没有可用的缓存回报，暂时无法判断命中率。"}
+        </p>
+      )}
+      {!c.total && <p className="cacheNote">这个范围内还没有成功的聊天请求。</p>}
+      {!selected && groups.length > 0 && (
+        <details open className="cacheBreakdown">
+          <summary>按模型对比 · 点模型查看明细</summary>
+          <div className="scrollTable">
+            <table aria-label="各模型聊天缓存">
+              <thead>
+                <tr>
+                  {[
+                    "模型 / 连接",
+                    "输入命中率",
+                    "命中 tokens",
+                    "未命中 tokens",
+                    "有命中 / 已上报",
+                    "未上报",
+                  ].map((h) => (
+                    <th key={h}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {groups.map(({ key, model, connection, stats: x }) => (
+                  <tr key={key}>
+                    <td>
+                      <button
+                        className="cachePick"
+                        title={model + " · " + connection}
+                        onClick={() => choose(key)}
+                      >
+                        <b>{model}</b>
+                        <small>{connection}</small>
+                      </button>
+                    </td>
+                    <td>
+                      <b>{x.rate}</b>
+                      {x.input > 0 && (
+                        <progress aria-label={model + " 输入命中比例"} max={x.input} value={x.hits} />
+                      )}
+                    </td>
+                    <td>{x.reported ? x.hits.toLocaleString() : "—"}</td>
+                    <td>{x.reported ? x.misses.toLocaleString() : "—"}</td>
+                    <td>
+                      {x.hitRequests} / {x.reported}
+                    </td>
+                    <td>{x.unknown} 次</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+      <details>
+        <summary>命中率怎么算？为什么有时显示横线？</summary>
+        <p>
+          只统计成功的聊天请求，按实际调用的模型归类。临时切到备用模型的回复算在备用模型名下。下方用量明细默认还包括测试、重试和辅助任务。
+        </p>
+        <p>
+          输入命中率 = 读到缓存的输入 tokens ÷ 已上报缓存数据的输入 tokens。比如输入 1,000，命中
+          600，命中率就是 60%。输出、推理和写入缓存都不算命中。命中率不等于费用折扣。
+        </p>
+        <p>有命中的请求 = 读到过缓存的请求数 ÷ 已上报请求数。只命中一小段也算一次，所以这个比例可能很高。</p>
+        <p>
+          0.0%
+          表示明确回报零命中。横线表示没有有效统计，包括旧版无法确认的零值。检查连接是否转发缓存用量，兼容接口支持时可在模型参数里勾选「流式用量」。
+        </p>
+        <p>
+          刚开聊、换模型、旧消息滑出窗口或两次聊天间隔较长，都可能降低命中率。庭院只读取服务商返回的数字，不会发额外的测试请求。
+        </p>
+      </details>
+    </section>
+  )
+}
 function CacheCell({ rows }: { rows: Usage[] }) {
   const x = cacheStats(rows)
   return (
@@ -602,12 +724,29 @@ function CacheCell({ rows }: { rows: Usage[] }) {
   )
 }
 export function UsagePage({ ui }: { ui: UI }) {
-  const [rows, set] = useState<Usage[]>([]),
-    [dim, change] = useState<Dim>("task")
+  const [all, set] = useState<Usage[]>([]),
+    [dim, change] = useState<Dim>("task"),
+    [model, choose] = useState(""),
+    [days, period] = useState(0),
+    [chatOnly, chat] = useState(false)
   useEffect(() => {
-    call("usage").then(set)
+    let active = true
+    call("usage").then((data: Usage[]) => {
+      if (active) set(data)
+    })
+    return () => {
+      active = false
+    }
   }, [ui.rev])
-  const cached = cacheStats(rows.filter((u) => u.task === "聊天"))
+  const since = usageSince(days)
+  const models = modelGroups(all)
+  const rows = all.filter(
+    (u) => u.time >= since && (!model || modelKey(u) === model) && (!chatOnly || u.task === "聊天"),
+  )
+  function selectModel(k: string) {
+    choose(k)
+    if (k) change("id")
+  }
   const groups = new Map<string, Usage[]>()
   for (const u of rows) {
     const identity =
@@ -630,16 +769,47 @@ export function UsagePage({ ui }: { ui: UI }) {
     a.reduce((n, u) => n + u[k], 0)
   const cost = (a: Usage[]) => sum(a, "cost").toFixed(6) + (a.some((u) => u.unknown) ? " *" : "")
   return (
-    <div className="page">
+    <div className="page usagePage">
       <Header title="用量" desc="包括测试、重试与辅助请求。单价来自本地设置。">
         <button className="outline" onClick={() => ui.go("设置")}>
           预算设置
           <ChevronRight />
         </button>
       </Header>
+      <div className="usageFilters">
+        <select aria-label="筛选模型和连接" value={model} onChange={(e) => selectModel(e.target.value)}>
+          <option value="">全部模型和连接</option>
+          {models.map((x) => (
+            <option key={x.key} value={x.key}>
+              {x.model} · {x.connection}
+            </option>
+          ))}
+        </select>
+        <select aria-label="统计时间" value={days} onChange={(e) => period(Number(e.target.value))}>
+          <option value={0}>全部时间</option>
+          <option value={1}>今天</option>
+          <option value={7}>近 7 天</option>
+          <option value={30}>近 30 天</option>
+        </select>
+        <label>
+          <input type="checkbox" checked={chatOnly} onChange={(e) => chat(e.target.checked)} />
+          只看聊天
+        </label>
+        <button
+          className="outline"
+          onClick={() => {
+            choose("")
+            period(0)
+            chat(false)
+            change("task")
+          }}
+        >
+          重置筛选
+        </button>
+      </div>
       <div className="totals">
         {[
-          ["累计请求", rows.length],
+          ["筛选内请求", rows.length],
           ["输入 tokens", sum(rows, "input")],
           ["输出 tokens", sum(rows, "output")],
           ["估算费用", cost(rows)],
@@ -650,15 +820,15 @@ export function UsagePage({ ui }: { ui: UI }) {
           </div>
         ))}
       </div>
-      <p title="只统计成功且上报缓存读取量的聊天请求。未上报不算作零命中。">
-        聊天缓存命中率 <b>{cached.rate}</b>　
-        {cached.input > 0 && (
-          <>
-            命中 {cached.hits.toLocaleString()} / {cached.input.toLocaleString()} 输入 tokens　
-          </>
-        )}
-        已上报 {cached.reported} / {cached.total} 次
-      </p>
+      <CacheReport
+        rows={rows}
+        selected={model}
+        choose={(k) => {
+          selectModel(k)
+          chat(true)
+        }}
+      />
+      <h3 className="sub">用量明细</h3>
       <div className="chips">
         {(Object.keys(dimensions) as Dim[]).map((k) => (
           <button className={dim === k ? "chosen" : ""} key={k} onClick={() => change(k)}>
@@ -690,8 +860,16 @@ export function UsagePage({ ui }: { ui: UI }) {
           <tbody>
             {[...groups].map(([k, a]) => (
               <tr key={k}>
-                <td title={k}>
-                  {dim === "id" ? date(a[0].time) + " · " + a[0].task + " · " + a[0].status : k}
+                <td
+                  title={
+                    dim === "id"
+                      ? [date(a[0].time), a[0].connection, a[0].model, a[0].task, a[0].status].join(" · ")
+                      : k
+                  }
+                >
+                  {dim === "id"
+                    ? date(a[0].time) + " · " + a[0].model + " · " + a[0].task + " · " + a[0].status
+                    : k}
                   {a.some((x) => x.estimated) ? " ≈" : ""}
                 </td>
                 <td>{a.length}</td>
@@ -722,7 +900,9 @@ export function UsagePage({ ui }: { ui: UI }) {
           </tbody>
         </table>
       </div>
-      {!rows.length && <Blank>第一次请求后将在这里显示统计。</Blank>}
+      {!rows.length && (
+        <Blank>{all.length ? "这个范围内没有请求，试试重置筛选。" : "第一次请求后将在这里显示统计。"}</Blank>
+      )}
       <p>
         缓存按已上报的成功请求计算。— 表示缺少数据。≈ 包含本地估算的 tokens。*
         部分模型未定价，费用合计不含这些请求。此处不显示厂商余额。

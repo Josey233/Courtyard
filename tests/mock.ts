@@ -3,7 +3,14 @@ import { once } from "node:events"
 export type Captured = { url: string; headers: any; body: any }
 export async function mock(label: string) {
   const logs: Captured[] = []
-  const state = { failure: "", answer: label + "收到", delay: 0, firstDelay: 0, busyOnce: false }
+  const state = {
+    cache: undefined as number | undefined,
+    failure: "",
+    answer: label + "收到",
+    delay: 0,
+    firstDelay: 0,
+    busyOnce: false,
+  }
   const server = createServer(async (req, res) => {
     let data = ""
     for await (const b of req) data += b
@@ -114,7 +121,14 @@ export async function mock(label: string) {
       } else if (r)
         emit({ type: "response.completed", response: { usage: { input_tokens: 10, output_tokens: 5 } } })
       else {
-        emit({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } })
+        emit({
+          choices: [],
+          usage: {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            prompt_tokens_details: state.cache == null ? undefined : { cached_tokens: state.cache },
+          },
+        })
         res.write("data: [DONE]\n\n")
       }
       res.end()

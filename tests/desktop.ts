@@ -14,6 +14,7 @@ async function main() {
     filter: (src) => !src.endsWith("数据"),
   })
   const servers = await Promise.all([mock("西窗"), mock("东篱")])
+  servers[0].state.cache = 6
   const exe = join(test, "庭院.exe")
   const env = {
     SystemRoot: process.env.SystemRoot!,
@@ -576,7 +577,21 @@ async function main() {
     await button("用量")
     await pause(200)
     await p.getByText("聊天缓存命中率", { exact: false }).first().waitFor()
+    const report = p.locator(".cacheReport")
+    await report.locator(".cachePick").filter({ hasText: "mock-ui-0" }).first().waitFor()
     await snap("usage")
+    await report.locator(".cachePick").filter({ hasText: "mock-ui-0" }).first().click()
+    await report.locator(".cacheMetrics strong").filter({ hasText: "60.0%" }).first().waitFor()
+    assert.ok(await p.getByLabel("只看聊天").isChecked())
+    await p.getByLabel("统计时间").selectOption("7")
+    await report.locator("summary").filter({ hasText: "命中率怎么算" }).click()
+    await report.getByText("输入命中率 =", { exact: false }).waitFor()
+    await snap("cacheModel")
+    await button("重置筛选")
+    assert.equal(await p.getByLabel("筛选模型和连接").inputValue(), "")
+    await report.locator(".cachePick").filter({ hasText: "mock-ui-1" }).first().click()
+    await report.getByText("暂时无法判断命中率", { exact: false }).waitFor()
+    console.log("Model cache drill-down, unreported usage, period filter and reset OK")
     await button("检测")
     await wait("API 质量检测中心")
     await button("开始检测")

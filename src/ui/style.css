@@ -998,3 +998,50 @@ details .grid {
     margin-left: 0;
   }
 }
+
+.usageFilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.usageFilters select:first-child { flex: 1 1 255px; }
+.usageFilters select:nth-child(2) { width: 120px; }
+.usageFilters label { flex-direction: row; align-items: center; }
+.usagePage .totals { margin: 22px 0; flex-wrap: wrap; }
+.usagePage .totals > div { min-width: 135px; }
+.usagePage .chips { flex-wrap: wrap; }
+.cacheReport {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+  margin-bottom: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.cacheMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(174px,1fr));
+  align-items: start;
+  gap: 14px;
+  background: linear-gradient(110deg,var(--rail),var(--soft));
+  padding: 18px 22px;
+}
+.cacheMetrics strong { display:block; font-size: 19px; margin: 4px 0; overflow-wrap:anywhere; }
+.cacheMetrics > div:first-child strong,.cacheReport td b {color:var(--green)}
+.cacheReport small { color:var(--muted); font-size:12px; display:block; }
+.cacheReport progress { display:block; width:100%; max-width:145px; height:7px; margin-top:8px; accent-color:var(--primary); }
+.cacheReport progress::-webkit-progress-bar {background:var(--line);border-radius:8px}
+.cacheReport progress::-webkit-progress-value {background:var(--green);border-radius:8px}
+.cacheReport details {padding:0 20px 2px}
+.cacheReport summary {padding:12px 0; font-size:13px; font-weight:600}
+.cacheReport summary::after {content:"›";margin-left:auto; font-size:18px;line-height:1}
+.cacheReport details[open] summary::after {transform:rotate(90deg)}
+.cacheReport .scrollTable {margin:0 0 10px;max-height:325px}
+.cacheReport .scrollTable th {position:sticky;top:0;z-index:1}
+.cacheReport p {font-size:13px;margin:0 0 12px;line-height:1.7}
+.cacheReport .cacheNote {padding:9px 22px;margin:0;color:var(--muted)}
+.cacheReport td,.cacheReport th {padding:8px 10px}
+.cacheReport .cachePick {text-align:left;display:block;padding:4px 8px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.cacheReport .cachePick:hover {background:var(--hover)}
+.cacheReport .cachePick b {font-size:13px}
