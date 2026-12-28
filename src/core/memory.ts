@@ -118,7 +118,7 @@ export class MemoryEngine {
         continue
       if (m.author && !this.db.settings.dynamics) continue
       const notes = m.author
-        ? developments(m, r, cast, m.reply ? this.db.message(m.reply) : undefined)
+        ? developments(m, r, cast, m.link === "reply" && m.reply ? this.db.message(m.reply) : undefined)
         : userNotes(m.text)
       for (const note of notes) if (!reject.has(m.id + "\n" + note.text)) this.save(r, m, note)
     }
@@ -185,13 +185,21 @@ export class MemoryEngine {
       this.db.set(k, { id: rows.at(-1)!.id, time: Date.now() })
     })
   }
-  async recall(ctx: Context, query: string, skip: Set<string>, speakers: string[] = []) {
+  async recall(
+    ctx: Context,
+    query: string,
+    skip: Set<string>,
+    speakers: string[] = [],
+    cut?: { time: number; ids: Set<string> },
+  ) {
     const s = this.db.settings,
       hit = this.db.matches(query)
     const candidates = this.db
       .all("memories")
       .filter(
         (m) =>
+          (!cut ||
+            (m.updated <= cut.time && (!m.source || m.room !== ctx.room!.id || cut.ids.has(m.source)))) &&
           allowed(m, ctx.room!, ctx.actor!) &&
           (!isDynamic(m) || s.dynamics) &&
           (!skip.has(m.source) || m.pinned || !m.auto) &&
@@ -256,15 +264,10 @@ export class MemoryEngine {
               m.people.some(
                 (k) => speakers.includes(k) || query.includes(this.db.get("characters", k)?.name || "\0"),
               )) ||
-            (m.kind === "未完想法" && now - m.updated < day)
+            (m.kind === "未完想法" && !query.trim() && now - m.updated < day)
           )
-        if (!m.auto) return related || m.importance >= 85 || (m.kind === "庭院文化" && m.importance >= 70)
-        return (
-          related ||
-          (m.importance >= 90 && now - m.updated < 7 * day) ||
-          m.kind === "临时情景" ||
-          m.slot === "叫"
-        )
+        if (!m.auto) return related || (m.kind === "庭院文化" && m.importance >= 70)
+        return related || m.kind === "临时情景" || m.slot === "叫"
       })
       .sort((a, b) => rank(b) - rank(a))
       .filter((m) => {

@@ -80,7 +80,14 @@ export async function mock(label: string) {
     if (body.stream || url.includes("streamGenerate")) {
       res.writeHead(200, { "content-type": "text/event-stream" })
       const emit = (e: any) => res.write("data: " + JSON.stringify(e) + "\r\n\r\n")
+      let seq = 0
       for (const part of [msg.slice(0, 2), msg.slice(2)]) {
+        if (fail === "重放") {
+          const event = { sequence_number: seq++, choices: [{ delta: { content: part } }] }
+          emit(event)
+          emit(event)
+          continue
+        }
         emit(
           g
             ? { candidates: [{ content: { parts: [{ text: part }] } }] }

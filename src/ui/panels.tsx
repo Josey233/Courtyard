@@ -326,7 +326,11 @@ export function SettingsPage({ ui }: { ui: UI }) {
           {f("recent", "近期原文", "number")}
           {f("summary", "历史摘要", "number")}
           {f("memory", "记忆预算", "number")}
-          {f("debug", "保留最近一次上下文预览", "bool")}
+          {f(
+            "debug",
+            "开发诊断 · 在聊天成员栏查看最近请求（含人设、对话及记忆，仅保留在内存，关闭清空）",
+            "bool",
+          )}
         </Fold>
       </div>
       <h3 className="sub">资料与备份</h3>

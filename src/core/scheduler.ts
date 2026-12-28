@@ -9,7 +9,7 @@ import { isDynamic } from "../types"
 import { allowed, MemoryEngine } from "./memory"
 import { Gateway, type Context } from "./gateway"
 import { context } from "./context"
-import { encode } from "./protocol"
+
 import {
   castFor,
   closesStory,
@@ -37,22 +37,28 @@ type Live = { round: Round; control: AbortController; current?: Message; who: st
 function aliases(c: Character) {
   return [c.name, c.nick, ...c.aliases.split(/[,，、\s]+/)].filter(Boolean)
 }
-function named(c: Character, text: string) {
-  return aliases(c).some((n) => text.includes("@" + n) || text.includes("＠" + n))
+function named(c: Character, text: string, roster: Character[]) {
+  return addressees(roster, text, true).includes(c.id)
+}
+function unquoted(text: string) {
+  return text.replace(/(?:^|\n)\s*>[^\n]*|"[^"]*"|「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) =>
+    " ".repeat(s.length),
+  )
 }
 // A character mentioned in the story is not necessarily being addressed.
-function addressees(members: Character[], text: string) {
+function addressees(members: Character[], text: string, explicit = false) {
   const names = members
     .flatMap((c) => aliases(c).map((name) => ({ name, c })))
     .filter((x) => x.name)
     .sort((a, b) => b.name.length - a.name.length)
   const ids = new Set<string>()
-  const source = text.replace(/「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) => " ".repeat(s.length))
+  const source = unquoted(text)
   const start = /(?:[\s，,。！？!?、；;：:]|请|让|叫|轮到)$/u
   const command =
     /^\s*[,，:：、]?\s*(?:你|请|快|先|来|走(?!了)|跟(?:着|上|我)|别|去(?!了)|上前|退|留|站|看(?!见|到)|帮|回答|回复|说说|负责|听我|怎么想|觉得呢|在吗|[?？!！]|$)/u
   for (let i = 0; i < source.length; i++) {
     const at = source[i] === "@" || source[i] === "＠"
+    if (!at && explicit) continue
     if (!at && i && !start.test(source.slice(Math.max(0, i - 2), i))) continue
     const pos = i + Number(at)
     const found = names.find((x) => source.startsWith(x.name, pos))
@@ -72,14 +78,21 @@ function addressees(members: Character[], text: string) {
   }
   return [...ids]
 }
-function score(c: Character, text: string, latest: string, recent: Message[], quoted?: string) {
+function score(
+  c: Character,
+  text: string,
+  latest: string,
+  recent: Message[],
+  roster: Character[],
+  quoted?: string,
+) {
   const last = recent.at(-1),
     words = terms(c.interests + " " + c.personality + " " + c.bio).split(" ")
   const topic = words.filter((w) => w.length >= 2 && (text + latest).toLowerCase().includes(w)).length
-  const referred = aliases(c).some((n) => text.includes(n))
+  const referred = aliases(c).some((n) => unquoted(text).includes(n))
   const count = recent.filter((x) => x.author === c.id).length
-  const direct = named(c, text),
-    called = named(c, latest)
+  const direct = named(c, text, roster),
+    called = named(c, latest, roster)
   const relevance =
     (direct ? 300 + c.priority : referred ? 85 : 0) +
     (called ? 160 : 0) +
@@ -109,7 +122,9 @@ export class Scheduler {
   live = new Map<string, Live>()
   media: MediaEngine
   memory: MemoryEngine
-  debug = new Map<string, unknown>()
+  get debug() {
+    return this.api.debug
+  }
   constructor(
     public db: Store,
     public api: Gateway,
@@ -123,12 +138,15 @@ export class Scheduler {
       if (!room || room === key) {
         l.control.abort()
         this.media.stop({ room: key })
-        if (l.current?.text) this.db.write({ ...l.current, state: "partial" })
+        if (l.current?.text && this.db.message(l.current.id)?.state === "writing")
+          this.db.write({ ...l.current, state: "partial" })
         this.finish(l, reason)
       }
   }
   finish(l: Live, state: string) {
     if (this.live.get(l.round.room) !== l) return
+    if (this.db.settings.debug)
+      this.debug.event(l.round.room, l.round.id, state, { 已提交: l.round.spoken.slice() })
     l.round.state = state
     l.round.end = Date.now()
     this.db.put("rounds", l.round)
@@ -143,7 +161,9 @@ export class Scheduler {
     if (action.redo && (!redo?.author || redo.ruling || redo.room !== key)) throw Error("无法重新生成此消息")
     if (redo && !room.members.includes(redo.author)) throw Error("这位角色已离开群聊")
     if (redo && (!inStory(room, redo) || redo.excluded)) throw Error("不能重新生成其他场景或剧情外的消息")
-    if (action.reply && this.db.message(action.reply)?.room !== key) throw Error("引用不属于当前聊天")
+    const ref = action.reply ? this.db.message(action.reply) : undefined
+    if (action.reply && (ref?.room !== key || ref.state !== "done" || ref.excluded || !inStory(room, ref)))
+      throw Error("引用不属于当前聊天")
     this.stop(key)
     const limit = redo || action.more ? 1 : Math.max(1, Math.min(Math.floor(action.limit || s.replies), 50))
     const mode = action.discussion
@@ -176,6 +196,10 @@ export class Scheduler {
       signal.throwIfAborted()
       if (this.live.get(key) !== l) throw Error("回合已更换")
     }
+    const trace = (what: string, data: Record<string, unknown> = {}) => {
+      if (s.debug && this.db.settings.debug)
+        this.debug.event(key, round.id, what, { 上下文版本: this.db.revision(key), ...data })
+    }
     const ctx: Context = { room, round, signal, deadline: round.start + durationMs }
     try {
       let text = action.text?.trim() || ""
@@ -184,8 +208,15 @@ export class Scheduler {
       if (room.kind === "group" && !room.story && !room.paused && opensStory(text))
         controlStory(this.db, room, "start")
       const ending = !!room.story && closesStory(text)
-      const previous = this.db
-        .history(key, 60)
+      const history = this.db.history(key, redo ? -1 : 60)
+      let previous = (
+        redo
+          ? history.slice(
+              0,
+              history.findIndex((x) => x.id === redo.id),
+            )
+          : history
+      )
         .filter((x) => x.state === "done" && !x.excluded && inStory(room, x))
         .slice(-12)
       let last = previous.at(-1)
@@ -223,6 +254,8 @@ export class Scheduler {
       this.db.put("rounds", round)
       this.change(key)
       let members = castFor(this.db, room)
+      const roster = members
+      trace("开始调度", { 用户消息: trigger?.id, 引用: ref?.id, 重答: redo?.id })
       if (room.story && !trigger && !last && !redo) {
         this.finish(l, "已结束")
         return round
@@ -239,17 +272,21 @@ export class Scheduler {
         )
       ) {
         let targets = members.filter((c) => addressed.includes(c.id))
-        if (!targets.length) targets = members.filter((c) => aliases(c).some((n) => text.includes(n)))
+        if (!targets.length)
+          targets = members.filter((c) => aliases(c).some((n) => unquoted(text).includes(n)))
         if (targets.length) only = targets.map((c) => c.id)
         else if (quoted) only = [quoted]
       }
       // Preserve explicit @ hand-offs after a single @ question, never random fill-ins.
       let relay =
-        !only && addressed.length === 1 && members.some((c) => c.id === addressed[0] && named(c, text))
+        !only &&
+        addressed.length === 1 &&
+        members.some((c) => c.id === addressed[0] && named(c, text, roster))
       if (autoDirected) only = addressed
       let planned = false
       if (trigger?.hosted && room.story?.gm) {
         const gmMessage = id()
+        ctx.version = this.db.revision(key)
         l.who = "GM · 裁定剧情"
         l.clock = { kind: "first", at: Date.now() }
         this.change(key)
@@ -345,14 +382,28 @@ export class Scheduler {
           ? this.db.all("memories").filter((x) => isDynamic(x) && x.room === room.id)
           : []
       const tried = new Map<string, number>()
-      let replyTo = trigger?.id || redo?.reply || last?.id
+
       while (round.left > 0 && round.requests < requestCap) {
         check()
+        const version = this.db.revision(key)
+        const fresh = () => {
+          check()
+          if (this.db.revision(key) !== version) throw Error("聊天记录已变化，停止旧回合")
+        }
+        ctx.version = version
+        ctx.validate = fresh
+        if (!redo) {
+          previous = this.db
+            .history(key, 60)
+            .filter((x) => x.state === "done" && !x.excluded && inStory(room, x) && x.id !== trigger?.id)
+            .slice(-12)
+          last = previous.at(-1)
+        }
         const latest = round.spoken.length ? last?.text || "" : ""
         const independent = mode === "独立讨论" && members.some((x) => !tried.has(x.id))
         const candidates = members
           .filter((c) => present(room, c.id))
-          .filter((c) => !relay || (tried.size === 0 ? addressed.includes(c.id) : named(c, latest)))
+          .filter((c) => !relay || (tried.size === 0 ? addressed.includes(c.id) : named(c, latest, roster)))
           .filter(
             (c) =>
               (tried.get(c.id) || 0) <
@@ -360,7 +411,7 @@ export class Scheduler {
               (s.consecutive || round.spoken.at(-1) !== c.id),
           )
           .map((c) => {
-            const x = score(c, text, latest, previous, quoted)
+            const x = score(c, text, latest, previous, roster, round.spoken.length ? undefined : quoted)
             const interest = affinity(
               states.filter((m) => allowed(m, room, c)),
               text + " " + latest,
@@ -384,9 +435,14 @@ export class Scheduler {
                 ? addressed.indexOf(a.c.id) - addressed.indexOf(b.c.id)
                 : b.rank - a.rank,
           )
-        if (!candidates.length) break
+        if (!candidates.length) {
+          trace("无可接话成员")
+          break
+        }
         const first = !round.spoken.length
-        let pick = candidates[0]
+        let pick =
+          (first && !only && !mode && quoted && candidates.find((x) => x.c.id === quoted)) || candidates[0]
+        let judged = false
         let join = !!mode || first || pick.direct || pick.called || !!only || pick.relevance >= 55
         const judge = this.db.get("profiles", s.judge)
         if (
@@ -398,6 +454,7 @@ export class Scheduler {
           !only &&
           !pick.direct &&
           !pick.called &&
+          !(first && quoted) &&
           (candidates.length > 1 || !first)
         ) {
           try {
@@ -409,7 +466,9 @@ export class Scheduler {
                   role: "user",
                   content: JSON.stringify({
                     候选: candidates.map((x) => x.c.name),
-                    发言: [text.slice(-1000), latest.slice(-1000)],
+                    本轮用户: trigger?.text.slice(-1000),
+                    引用: ref && [ref.name, ref.text.slice(-300)],
+                    上一位: !independent && last ? [last.name, last.text.slice(-1000)] : undefined,
                   }),
                 },
               ],
@@ -417,6 +476,7 @@ export class Scheduler {
             check()
             const n = Number(answer.trim())
             if (candidates[n - 1]) {
+              judged = true
               pick = candidates[n - 1]
               join = true
             } else if (
@@ -424,30 +484,57 @@ export class Scheduler {
               !quoted &&
               !requested &&
               (!first || (room.kind === "group" && candidates.every((x) => x.c.silent)))
-            )
+            ) {
+              trace("调度模型选择停下")
               break
+            }
           } catch (e) {
             check()
             round.errors.push("调度：" + (e as Error).message)
           }
         }
+        fresh()
         const c = pick.c
         if (!join) {
           const chance =
             c.add || c.debate || pick.relevance > 0
               ? ((s.mode === "高自主" ? 0.9 : s.mode === "经济" ? 0 : 0.5) * (c.active + c.interrupt)) / 150
               : 0
-          if (Math.random() >= chance) break
+          if (Math.random() >= chance) {
+            trace("自然停下", { 候选: c.id })
+            break
+          }
         }
         tried.set(c.id, (tried.get(c.id) || 0) + 1)
+        const relayToLast = !independent && pick.called && !addressed.includes(c.id)
+        const target = redo ? redo.reply : relayToLast ? last?.id : trigger?.id || last?.id
+        trace("选择发言者", {
+          候选: candidates.map((x) => x.c.id),
+          选择: c.id,
+          回应: target,
+          依据: judged
+            ? "调度模型"
+            : planned
+              ? "主持"
+              : relayToLast
+                ? "成员转交"
+                : addressed.includes(c.id)
+                  ? "用户点名"
+                  : first && quoted === c.id
+                    ? "引用"
+                    : only
+                      ? "指定"
+                      : "自然接话",
+        })
         const messageId = redo?.id || id()
         const profile = this.db.get("profiles", c.profile)!
         const m = bind(c, profile),
-          who = {
+          who: Context = {
             ...ctx,
+            target,
             message: messageId,
             actor: c,
-            addressed: planned || addressed.includes(c.id) || only?.length === 1,
+            addressed: planned || relayToLast || addressed.includes(c.id) || only?.length === 1,
             onAttempt: (start: number, model?: string, recovering?: boolean, temporary?: boolean) => {
               if (this.live.get(key) !== l) return
               draft.model = model
@@ -476,7 +563,8 @@ export class Scheduler {
           name: c.name,
           text: "",
           time: Date.now(),
-          reply: independent ? trigger?.id : replyTo,
+          reply: target,
+          link: redo ? redo.link : relayToLast || trigger ? "reply" : "follow",
           state: "writing",
         }
         let buffer = ""
@@ -506,28 +594,18 @@ export class Scheduler {
           .filter(Boolean)
         try {
           const detail = await context(this.db, this.memory, who, m, redo?.id, independent)
-          check()
+          fresh()
           if (art)
             detail.prompt.system +=
               "\n" +
               (requested ? "用户已明确要求作画，简短回应并" : "只有确实有必要插图时才") +
               "在最后单独写 [[DRAW:画面描述]]，只描述可见画面，不放私密信息。这个标记会实际调用绘图服务。"
           if (s.debug) {
-            const prompt = {
-              ...detail.prompt,
-              history: detail.prompt.history.map((x) =>
-                x.image ? { ...x, image: "data:image/png;base64,[已省略图片]" } : x,
-              ),
-            }
-            this.debug.set(key, {
-              角色: c.name,
-              ...detail,
-              prompt,
-              实际请求: encode(this.db.get("providers", m.provider)!, m, prompt, "聊天").body,
-            })
+            const { prompt, ...meta } = detail
+            who.snapshot = meta
           }
           const answer = await this.api.call(m, who, "聊天", detail.prompt, (chunk) => {
-            check()
+            fresh()
             buffer += chunk
             const content = visible(art ? withoutDraw(buffer) : buffer, others)
             if (content.trim() && l.clock?.kind === "first") {
@@ -544,7 +622,7 @@ export class Scheduler {
               this.change(key)
             }
           })
-          check()
+          fresh()
           const idea = art ? answer.match(drawTag)?.[1]?.trim() : ""
           const prompt = art ? idea || (requested ? text.replace(/^\/draw\s*/i, "") : "") : ""
           const final =
@@ -574,6 +652,13 @@ export class Scheduler {
               })
               last = message
             } else last = this.db.write(message)
+            l.current = undefined
+
+            round.spoken.push(c.id)
+            round.left--
+            this.db.put("rounds", round)
+            trace("提交回复", { 消息: last.id, 发言者: c.id })
+            this.change(key)
             if (prompt && this.media.room(key).mode === policy.mode) {
               drew = true
               l.who = c.name + " · 正在绘制"
@@ -587,20 +672,19 @@ export class Scheduler {
               }
               check()
             }
-            previous.push(last)
-            replyTo = last.id
-            round.spoken.push(c.id)
-            round.left--
-            this.db.put("rounds", round)
           } else {
             if (l.current) this.db.db.prepare("delete from messages where id=?").run(draft.id)
+            trace(answer.trim() === silent ? "角色沉默" : "未得到可见文字", { 角色: c.id })
             if (answer.trim() === silent && !who.addressed && !mode && !only) break
             if (who.addressed) round.errors.push(c.name + "：本轮未给出可见回复")
           }
         } catch (e) {
           check()
+          trace("未提交回复", { 角色: c.id, 消息: draft.id })
           round.errors.push(c.name + "：" + (e as Error).message)
-          if (l.current) this.db.write({ ...l.current, state: "partial" })
+          if (l.current && this.db.message(l.current.id)?.state === "writing")
+            this.db.write({ ...l.current, state: "partial" })
+          fresh()
           tried.set(c.id, mode ? limit : s.each)
         }
         l.clock = undefined
@@ -612,6 +696,8 @@ export class Scheduler {
       check()
       l.who = "整理记忆"
       this.change(key)
+      ctx.validate = undefined
+      ctx.version = this.db.revision(key)
       if (!redo && !room.story) await this.memory.extract(ctx)
       check()
       this.finish(l, "已结束")

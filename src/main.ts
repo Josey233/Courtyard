@@ -511,7 +511,12 @@ async function command(w: BrowserWindow, op: string, a: any) {
     case "search":
       return db.search(a.key, a.query)
     case "debug":
-      return s.scheduler.debug.get(a)
+      if (!db.settings.debug) return []
+      if (a?.clear) {
+        s.scheduler.debug.delete(a.clear)
+        return []
+      }
+      return await s.scheduler.api.diagnosticEvents(a)
     case "versions":
       return db
         .all("versions")

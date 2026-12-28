@@ -128,6 +128,7 @@ export type Message = {
   name: string
   text: string
   time: number
+  link?: "reply" | "follow"
   reply?: string
   state: "done" | "partial" | "writing"
   attachments?: { kind: string; path: string }[]

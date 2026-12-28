@@ -456,7 +456,7 @@ test("09 1200 条历史 · 人格/摘要/检索/预算", async (t) => {
   await run("蓝莓", ["c0"])
   const x = sch.debug.get(room.id) as any
   assert.ok(x.summary.length && x.facts.includes("蓝莓派") && x.base.includes("PERSONA-0"))
-  assert.ok(tokens(JSON.stringify(x.prompt)) < 4000)
+  assert.ok(tokens(JSON.stringify(x.实际请求)) < 4000)
   assert.equal(db.history(room.id).length, 1202)
 })
 test("10 超时/断网/401/429/500/404/错误格式/流中断；崩溃状态恢复与备份", async (t) => {
@@ -1283,4 +1283,171 @@ test("情绪和印象按角色分别修订，关闭近况后不写入；手动�
   assert.ok(!db.all("memories").some((m) => m.text.includes("编织")))
   svc.edit(relation[0].source)
   assert.equal(db.get("memories", relation[0].id)?.valid, false)
+})
+
+test("一致性 · 多人依次点名时共同回应用户，不伪造互相引用", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  servers[0].state.answer = "我的选择是A"
+  await run("@甲 @乙 各选一个")
+  const [u, a, b] = db.history(room.id)
+  assert.equal(a.reply, u.id)
+  assert.equal(b.reply, u.id)
+  assert.match(JSON.stringify(servers[1].logs[0].body), /本轮用户/)
+})
+test("一致性 · 引号内的点名不是转交，长昵称不能同时喊到短昵称", async (t) => {
+  const { db, chars, run, servers } = await setup(t)
+  db.put("characters", { ...chars[2], name: "乙乙" })
+  servers[0].state.answer = "原文「@乙 请看」只是例子。"
+  assert.deepEqual((await run("@甲 复述这段")).spoken, ["c0"])
+  servers[0].state.answer = "@乙乙 来吧"
+  assert.deepEqual((await run("@甲 发起")).spoken, ["c0", "c2"])
+})
+test("一致性 · 长消息夹在中间仍保留本人立场和上一问", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  db.configure({ recent: 480, input: 1800, summary: 0 })
+  servers[0].state.answer = "我一直支持南线"
+  servers[1].state.answer = "北线理由开头" + "说明".repeat(2500) + "北线结尾"
+  await run("@甲 路线选择", ["c0"])
+  await run("@乙 你的观点", ["c1"])
+  await run("@甲 你坚持吗", ["c0"])
+  const ms = servers[0].logs.at(-1)!.body.messages
+  assert.ok(ms.some((x: any) => x.role === "assistant" && x.content.includes("支持南线")))
+  assert.match(JSON.stringify(ms), /北线理由开头/)
+  assert.match(JSON.stringify(ms), /北线结尾/)
+  assert.match(JSON.stringify(ms), /你的观点/)
+  assert.equal(db.history(room.id).length, 6)
+})
+test("一致性 · 重新生成历史消息时不带后来的记忆", async (t) => {
+  const { db, room, run, servers, sch } = await setup(t)
+  await run("最初的提问", ["c0"])
+  const redo = db.history(room.id)[1].id
+  await run("记住我的代号是流星728", ["c1"])
+  await sch.run(room.id, { redo })
+  assert.doesNotMatch(JSON.stringify(servers[0].logs.at(-1)!.body), /流星728/)
+})
+
+test("一致性 · 实际请求与提交顺序、引用优先、重试脱敏、记忆干扰", async (t) => {
+  const { db, room, run, servers, sch } = await setup(t)
+  await run("原话标识465", ["c1"])
+  assert.equal(sch.debug.size, 0)
+  const ref = db.history(room.id).at(-1)!
+  db.put("memories", {
+    ...memoryDefaults,
+    id: id(),
+    room: room.id,
+    text: "独木舟鱼竿789",
+    importance: 99,
+    created: 1,
+    updated: 1,
+  })
+  db.configure({ debug: true })
+  const turn = await sch.run(room.id, { reply: ref.id, text: "为什么这样说？", limit: 1 })
+  assert.deepEqual(turn.spoken, ["c1"])
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /引用 本人 乙/)
+  db.put("providers", { ...db.get("providers", "p0")!, retries: 1 })
+  servers[0].state.busyOnce = true
+  servers[0].state.answer = "先提交标记896"
+  const r = await run("@甲 @丙 太阳的颜色 fake-0 sk-synthetic01234")
+  assert.deepEqual(r.spoken, ["c0", "c2"])
+  const events = (sch.debug.get(room.id)!.events as any[]).filter((e) => e.轮次 === r.id)
+  const calls = events.filter((e) => e.事件 === "发起请求" && e.任务 === "聊天")
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0].上下文版本, calls[1].上下文版本)
+  assert.ok(calls[2].上下文版本 > calls[1].上下文版本)
+  assert.ok(calls[1].完成序号 < events.find((e) => e.事件 === "提交回复").序号)
+  assert.match(JSON.stringify(calls[2].实际请求), /先提交标记896/)
+  assert.equal(calls[2].输入, 10)
+  assert.doesNotMatch(JSON.stringify(events), /独木舟鱼竿789|sk-synthetic01234/)
+  assert.doesNotMatch(JSON.stringify(calls[0]), /fake-0/)
+  assert.doesNotMatch(JSON.stringify(await sch.api.diagnosticEvents(room.id)), /fake-0/)
+})
+test("一致性 · 六种协议只将角色本人编码为 assistant 或 model，同名也按 ID 识别", async (t) => {
+  const { db, chars, run, servers } = await setup(t)
+  db.put("characters", { ...chars[1], name: "甲" })
+  servers[0].state.answer = "本人观点A"
+  servers[1].state.answer = "另一观点B"
+  await run("选择题", ["c0"])
+  await run("另一题", ["c1"])
+  await run("重申", ["c0"])
+  const [sys, ...history] = servers[0].logs.at(-1)!.body.messages
+  for (const protocol of ["gemini", "vertex", "claude", "responses", "chat", "compatible"] as const) {
+    const body: any = encode(
+      { ...db.get("providers", "p0")!, protocol },
+      db.get("profiles", "m0")!,
+      { system: sys.content, history },
+      "聊天",
+    ).body
+    const list: any[] = body.contents || body.input || body.messages
+    const mine = list.filter((m) => ["assistant", "model"].includes(m.role))
+    assert.equal(mine.length, 1)
+    assert.match(JSON.stringify(mine), /本人 甲#c0.*本人观点A/)
+    assert.doesNotMatch(JSON.stringify(mine), /另一观点B/)
+    assert.match(JSON.stringify(list.filter((m) => m.role === "user")), /群聊成员 甲#c1.*另一观点B/)
+  }
+})
+test("一致性 · 等待生图时插话不覆盖已提交文字", async (t) => {
+  const { db, sch, room, run, servers } = await setup(t)
+  sch.media.saveActor("c0", caps())
+  sch.media.saveRoom(room.id, { ...mediaRoom, mode: "按需" })
+  servers[0].state.answer = "已经收到啦。[[DRAW:秋天]]"
+  let ready!: () => void
+  const entered = new Promise<void>((resolve) => {
+    ready = resolve
+  })
+  sch.media.attach = async (_c, _m, _p, signal) => {
+    ready()
+    await delay(1000, undefined, { signal })
+  }
+  const old = run("@甲 请画一张秋景")
+  await entered
+  await run("@乙 换个话题")
+  const result = await old
+  assert.deepEqual(result.spoken, ["c0"])
+  assert.deepEqual(
+    db.history(room.id).map((x) => x.state),
+    ["done", "done", "done", "done"],
+  )
+  assert.match(JSON.stringify(servers[1].logs[0].body), /已经收到啦/)
+})
+test("一致性 · 流中断不重试已出字部分，重放事件不重复写入", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  db.put("providers", { ...db.get("providers", "p0")!, retries: 2 })
+  servers[0].state.failure = "流断"
+  servers[0].state.answer = "坏片段"
+  await run("@甲 继续")
+  assert.equal(servers[0].logs.length, 1)
+  servers[0].state.failure = "重放"
+  servers[0].state.answer = "蓝绿蓝绿"
+  await run("@甲 转到新话题")
+  assert.doesNotMatch(JSON.stringify(servers[0].logs.at(-1)!.body), /坏片/)
+  assert.equal(db.history(room.id).at(-1)?.text, "蓝绿蓝绿")
+})
+
+test("一致性 · 仅明确成员间回应会形成第二人称称呼记忆", async (t) => {
+  const { db, room, run, servers, sch } = await setup(t)
+  servers[0].state.answer = "@乙 给我起个昵称"
+  servers[1].state.answer = "以后我就叫你小钟吧"
+  await run("@甲 你先来")
+  const [, a, b] = db.history(room.id)
+  assert.equal(b.reply, a.id)
+  assert.equal(b.link, "reply")
+  const named = () => db.all("memories").filter((x) => x.owner === "c1" && x.people.includes("c0"))
+  assert.ok(named().some((x) => x.text.includes("小钟")))
+  for (const link of [undefined, "follow"] as const)
+    sch.memory.local(room, [{ ...b, id: id(), link, text: "以后我就叫你大鼓吧" }])
+  assert.ok(!named().some((x) => x.text.includes("大鼓")))
+})
+test("一致性 · 等待重试时改写上文，旧版本不得再次请求或提交", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  db.put("providers", { ...db.get("providers", "p0")!, retries: 1 })
+  servers[0].state.busyOnce = true
+  const pending = run("@甲 旧话题")
+  for (let i = 0; i < 80 && !servers[0].logs.length; i++) await delay(5)
+  const user = db.history(room.id)[0]
+  db.write({ ...user, text: "不同的问题" })
+  const result = await pending
+  assert.equal(servers[0].logs.length, 1)
+  assert.equal(result.spoken.length, 0)
+  assert.equal(db.history(room.id).length, 1)
+  assert.match(result.errors.join(), /已变化/)
 })

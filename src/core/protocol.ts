@@ -113,7 +113,14 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
         throw Error("扩展参数不可覆盖身份、密钥、模型或消息结构")
       args[k] = v
     }
-  const history: typeof t.history = t.history.length ? t.history : [{ role: "user", content: "请接话。" }]
+  const history: typeof t.history = []
+  for (const line of t.history) {
+    const last = history.at(-1)
+    if ((a || g) && last && last.role === line.role && !line.image && !last.image)
+      last.content += "\n\n" + line.content
+    else history.push({ ...line })
+  }
+  if (!history.length) history.push({ role: "user", content: "请接话。" })
   const split = (image: string) => ({
     mimeType: image.slice(5, image.indexOf(";")),
     data: image.slice(image.indexOf(",") + 1),
@@ -221,6 +228,7 @@ export async function send(
   delta: (s: string) => void,
   u: Meter,
   classifyFailures = false,
+  beforeSend?: (body: unknown) => void,
 ) {
   const { path, body } = encode(p, m, t, job)
   const google = p.protocol === "vertex" || p.protocol === "gemini"
@@ -251,6 +259,8 @@ export async function send(
         }
       } else h["x-goog-api-key"] = secret.key
     }
+    signal.throwIfAborted()
+    beforeSend?.(body)
     const res = await fetch(url, {
       method: body ? "POST" : "GET",
       headers: h,
@@ -330,8 +340,11 @@ export async function send(
     } else {
       const decoder = new TextDecoder()
       let buffer = "",
-        done = false
+        done = false,
+        closed = false
+      const sequences = new Set<number>()
       function event(s: string) {
+        if (closed) return
         const data = s
           .split(/\r?\n/)
           .filter((l) => l.startsWith("data:"))
@@ -340,11 +353,27 @@ export async function send(
           .trim()
         if (!data) return
         if (data === "[DONE]") {
+          closed = true
           done = true
           return
         }
         const e = decode(data)
-        append(collect(e))
+        if (Number.isInteger(e.sequence_number)) {
+          if (sequences.has(e.sequence_number)) return
+          sequences.add(e.sequence_number)
+        }
+        if (e.type === "response.failed" || e.type === "response.incomplete")
+          throw new RemoteError("模型未完整返回")
+        const piece = collect(e)
+        if (!done) {
+          const snapshot = e.choices?.[0]?.message?.content != null || e.type === "response.completed"
+          const full =
+            piece ||
+            (!result && e.type === "response.completed" && e.response ? parse(e.response, {}, google) : "")
+          if (!snapshot || !result) append(full)
+          else if (full.startsWith(result)) append(full.slice(result.length))
+        }
+        if (["response.completed", "message_stop"].includes(e.type)) closed = true
         if (
           ["response.completed", "message_stop"].includes(e.type) ||
           e.candidates?.[0]?.finishReason ||

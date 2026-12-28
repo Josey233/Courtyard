@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { isDynamic } from "../types"
 import { conversationHints } from "./comfort"
 import { tokens, Store } from "./db"
@@ -82,6 +83,18 @@ function trim(text: string, max: number) {
   }
   return a ? "…" + text.slice(-a) : ""
 }
+function excerpt(s: string, limit: number) {
+  if (tokens(s) <= limit) return s
+  const side = Math.max(0, Math.floor((limit - 6) / 2))
+  let l = 0,
+    h = Math.min(s.length, side * 3 + 1)
+  while (h - l > 1) {
+    const mid = (h + l) >> 1
+    if (tokens(s.slice(0, mid)) <= side) l = mid
+    else h = mid
+  }
+  return s.slice(0, l) + "…" + trim(s, side)
+}
 export async function context(
   db: Store,
   mem: MemoryEngine,
@@ -96,7 +109,7 @@ export async function context(
   const now = new Date()
   const identityText =
     identity(ctx.addressed ? { ...c, silent: false } : c) +
-    (ctx.addressed ? (r.story?.gm ? "\n现在轮到你回应。" : "\n用户点名请你回应。") : "") +
+    (ctx.addressed ? "\n现在轮到你回应。" : "") +
     (independent
       ? "\n请先独立表达对主题的看法。"
       : ctx.round?.mode
@@ -121,6 +134,7 @@ export async function context(
   if (independent) rows = rows.filter((x) => !x.author || x.round !== ctx.round?.id)
   if (before) {
     const n = rows.findIndex((x) => x.id === before)
+    if (n < 0) throw Error("原消息已变化")
     if (n >= 0) rows = rows.slice(0, n)
   }
   const seenHere = (x: Message) =>
@@ -177,16 +191,57 @@ export async function context(
       previous = day
     }
   }
+  const clipped: string[] = []
+  const selected = new Map<string, Line>()
+  let recent = 0
+  const latest = rows.at(-1)
+  const turn = latest?.round
+  const current = rows.filter((x) => x.round === turn)
+  const userNow = rows.findLast((x) => !x.author)
+  const focus = ctx.target && rows.find((x) => x.id === ctx.target)
+  const quoteOf = userNow?.reply && rows.find((x) => x.id === userNow.reply)
+  const sourceLabel = (x: Message) =>
+    !x.author
+      ? x.id === userNow?.id
+        ? "本轮用户"
+        : "用户"
+      : x.ruling
+        ? "GM 旁白"
+        : (x.author === c.id ? "本人 " : "群聊成员 ") + x.name + "#" + x.author.slice(0, 8)
+  const referenceOf = (x: Message) => {
+    if (!x.reply) return
+    const q = db.message(x.reply)
+    if (
+      !q ||
+      q.room !== r.id ||
+      q.state !== "done" ||
+      !seenHere(q) ||
+      (before && !rows.some((y) => y.id === q.id))
+    )
+      return
+    return q
+  }
+  const label = (x: Message) => {
+    const q = referenceOf(x)
+    const rel = q ? (!x.author ? "引用" : x.link === "reply" ? "回应" : "接续") + " " + sourceLabel(q) : ""
+    return (
+      (dates.get(x.id) || "") +
+      "[" +
+      (x === focus ? "回应对象 · " : "") +
+      sourceLabel(x) +
+      (rel ? " · " + rel : "") +
+      "] "
+    )
+  }
   const raw = (x: Message): Line => {
-    const q = !x.author && x.reply && db.message(x.reply)
-    const quote =
-      !x.author && q && q.room === r.id && seenHere(q)
-        ? "（引用 " + q.name + "：" + q.text.slice(0, 240) + "）\n"
-        : ""
-    return {
-      ...(visual &&
+    const q = !x.author && referenceOf(x)
+    const quote = q ? "（引文：" + excerpt(q.text, 160) + "）" : ""
+    const image =
+      visual &&
       ((quotedImage && x.reply && !x.author && x.round === ctx.round?.id) ||
-        (!quotedImage && latestImage === x))
+        (!quotedImage && latestImage?.id === x.id))
+    return {
+      ...(image
         ? {
             image: db.meta(
               "asset:image:" + (quotedImage || x.attachments?.find((a) => a.kind === "image")?.path),
@@ -194,56 +249,73 @@ export async function context(
           }
         : {}),
       role: x.author === c.id ? "assistant" : "user",
-      content:
-        (dates.get(x.id) || "") +
-        quote +
-        (x.ruling
-          ? "[GM 旁白] "
-          : !x.author
-            ? "[用户] "
-            : x.author !== c.id
-              ? "[群聊成员 " + x.name + "] "
-              : "") +
-        x.text +
-        (x.attachments?.some((a) => a.kind === "image") ? " [附图]" : ""),
+      content: label(x) + x.text + quote + (x.attachments?.some((a) => a.kind === "image") ? " [附图]" : ""),
     }
   }
-  let recent = 0,
-    history: Line[] = [],
-    seen = new Set<string>()
-  const latest = rows.at(-1),
-    turn = latest?.round
-  const current = rows.filter((x) => x.round === turn)
-  const userNow = current.find((x) => !x.author)
-  const keepUser =
-    userNow && current.length > 1 ? Math.min(tokens(raw(userNow).content) + 14, Math.floor(room * 0.4)) : 0
-  for (const x of rows.slice().reverse()) {
-    const line = raw(x),
-      n = tokens(line.content) + 14 + (line.image ? 1024 : 0)
-    const max =
-      x.round === turn
-        ? room - (x.author ? keepUser : 0)
-        : Math.min(room, s.recent * (s.contextMode === "长上下文" ? 2 : 1))
-    if (recent + n > max) {
-      if (x.round === turn && max - recent > 40) {
-        if (line.image && max - recent < 1100) delete line.image
-        const prefix = x.author === c.id ? "" : x.author ? "[群聊成员 " + x.name + "] " : "[用户] "
-        line.content =
-          prefix + trim(line.content, max - recent - 14 - tokens(prefix) - (line.image ? 1024 : 0))
-        history.unshift(line)
-        seen.add(x.id)
-        recent += tokens(line.content) + 14 + (line.image ? 1024 : 0)
-      }
-      if (x.round === turn && keepUser && x.author) continue
-      break
+  function take(x: Message | undefined | string, max: number) {
+    if (!x || typeof x === "string" || selected.has(x.id)) return
+    const line = raw(x)
+    const cap = Math.min(room - recent, Math.floor(max)) - 14
+    const prefix = label(x)
+    if (cap < tokens(prefix) + 6) return
+    if (line.image && cap < 1024 + Math.min(110, tokens(line.content))) delete line.image
+    const space = cap - (line.image ? 1024 : 0)
+    if (tokens(line.content) > space) {
+      line.content = prefix + excerpt(line.content.slice(prefix.length), space - tokens(prefix))
+      clipped.push(x.id)
     }
-    recent += n
-    history.unshift(line)
-    seen.add(x.id)
+    const cost = tokens(line.content) + 14 + (line.image ? 1024 : 0)
+    if (cost > cap + 14) return
+    selected.set(x.id, line)
+    recent += cost
   }
+  // Reserve space for the initiating user and latest exchange before filling backwards.
+  const tail = latest?.author === c.id || !latest ? 34 : 0
+  const usable = room - tail
+  const userCap = userNow === latest ? usable : Math.max(100, Math.floor(usable * 0.45))
+  take(userNow, userCap)
+  if (userNow && !selected.has(userNow.id)) throw Error("本轮问题超出可用空间，请增加输入预算")
+  const previous = rows.filter((x) => x.round !== turn && x !== userNow)
+  const priorBudget = Math.min(
+    s.recent * (s.contextMode === "长上下文" ? 2 : 1),
+    Math.max(0, usable - recent),
+  )
+  const lastOther = previous.findLast((x) => x.author && x.author !== c.id)
+  const stance = previous.findLast((x) => x.author === c.id)
+  const priorAsk = previous.findLast((x) => !x.author)
+  const reservePrevious = previous.length
+    ? Math.min(priorBudget, Math.floor((usable - recent) * 0.25), 640)
+    : 0
+  const handoffs = current.filter((x) => x.author).reverse()
+  for (const [i, x] of handoffs.entries()) {
+    const left = usable - recent - reservePrevious
+    take(x, left / Math.min(4, handoffs.length - i))
+  }
+  const ceiling = Math.min(usable, recent + priorBudget)
+  const priority = [quoteOf, focus, lastOther, stance, priorAsk].filter(
+    (x): x is Message => !!x && typeof x !== "string" && !selected.has(x.id),
+  )
+  // Keep the parent questions behind a position or quotation when the thread spans rounds.
+  const byId = new Map(rows.map((x) => [x.id, x]))
+  for (const x of priority.slice()) {
+    const parent = x.reply ? byId.get(x.reply) : undefined
+    if (parent && !selected.has(parent.id) && priorBudget >= 750) priority.push(parent)
+  }
+  const unique = [...new Set(priority)]
+  for (const [i, x] of unique.entries()) {
+    const left = ceiling - recent
+    const size = left / (unique.length - i)
+    take(x, Math.max(size, Math.min(left - (unique.length - i - 1) * 90, Math.max(size, left * 0.55))))
+  }
+  for (const x of previous.slice().reverse()) {
+    if (ceiling - recent < 35) break
+    take(x, ceiling - recent)
+  }
+  const seen = new Set(selected.keys())
+  const history = rows.filter((x) => seen.has(x.id)).map((x) => selected.get(x.id)!)
   if (!history.length || history.at(-1)?.role === "assistant") {
-    history.push({ role: "user", content: "[用户操作] 请接着说。" })
-    recent += 20
+    history.push({ role: "user", content: "[庭院操作] 继续这段对话。" })
+    recent += 30
   }
   let free = Math.max(0, room - recent),
     facts = "",
@@ -251,12 +323,14 @@ export async function context(
   if (!r.story && s.memory && free > 0) {
     const matches = await mem.recall(
       ctx,
-      rows
-        .slice(-3)
-        .map((x) => x.text)
-        .join(" "),
+      (userNow?.text || "") +
+        " " +
+        (quoteOf ? quoteOf.text.slice(-180) : "") +
+        " " +
+        (latest !== userNow ? latest?.text.slice(-220) || "" : ""),
       seen,
       rows.slice(-3).map((x) => x.author),
+      before ? { time: db.message(before)!.time, ids: new Set(rows.map((x) => x.id)) } : undefined,
     )
     for (const x of matches) {
       const peer = isDynamic(x) && x.people[0] ? db.get("characters", x.people[0])?.name : ""
@@ -275,19 +349,27 @@ export async function context(
     }
     free -= tokens(facts)
   }
-  const old = rows.filter((x) => x.round !== turn && !seen.has(x.id))
+  const old = rows.filter((x) => x.round !== turn && (!seen.has(x.id) || clipped.includes(x.id)))
   if (old.length && s.summary && free > 0) {
     const key = "summary:" + r.id,
       prev = db.meta(key)
     const digest =
       r.story || (r.kind === "private" && c.isolatedPrivate) ? undefined : db.get("profiles", s.digest)
-    const text = old
-      .slice(-150)
-      .map((x) => (x.author ? x.name : "用户") + "：" + x.text.slice(0, 100))
-      .join("\n")
-    summary = trim(text, Math.min(s.summary, free))
-    if (digest && prev?.last === old.at(-1)?.id && prev.model === digest.id)
-      summary = trim(prev.text, Math.min(s.summary, free))
+    const lines = old.slice(-150).map((x) => ({
+      name: x.author ? x.name + "#" + x.author.slice(0, 8) : "用户",
+      value: excerpt(x.text, 100),
+    }))
+    const text = lines.map((x) => x.name + "：" + x.value).join("\n")
+    const signature = createHash("sha256")
+      .update(JSON.stringify([digest?.provider, digest?.model, lines]))
+      .digest("hex")
+    for (const { name, value } of lines.reverse()) {
+      const left = Math.min(s.summary, free) - tokens(summary + name + "：\n")
+      if (left < 10) break
+      summary = name + "：" + excerpt(value, left) + "\n" + summary
+    }
+    if (digest && prev?.signature === signature && prev?.last === old.at(-1)?.id && prev.model === digest.id)
+      summary = excerpt(prev.text, Math.min(s.summary, free))
     else if (digest && (!ctx.round || ctx.round.requests + 1 < (ctx.round.requestCap || s.requests))) {
       try {
         const output = await mem.api.call({ ...digest, stream: false }, ctx, "摘要", {
@@ -296,8 +378,9 @@ export async function context(
           history: [{ role: "user", content: text }],
         })
         ctx.signal.throwIfAborted()
-        summary = trim(output, Math.min(s.summary, free))
-        db.set(key, { model: digest.id, last: old.at(-1)?.id, text: output })
+        ctx.validate?.()
+        summary = excerpt(output, Math.min(s.summary, free))
+        db.set(key, { signature, model: digest.id, last: old.at(-1)?.id, text: output })
       } catch (e) {
         ctx.signal.throwIfAborted()
         ctx.round?.errors.push("摘要：" + (e as Error).message)
@@ -317,6 +400,17 @@ export async function context(
     base,
     summary,
     facts,
+    selection: rows
+      .filter((x) => seen.has(x.id))
+      .map((x) => ({
+        id: x.id,
+        round: x.round,
+        who: sourceLabel(x),
+        reply: x.reply,
+        clipped: clipped.includes(x.id),
+      })),
+    omitted: rows.length - seen.size,
+    windowLimited: mayHaveOlder,
     counts: {
       总预算: budget,
       人格环境: tokens(base),

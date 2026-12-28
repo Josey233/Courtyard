@@ -367,7 +367,12 @@ export function Chat({ ui }: { ui: UI }) {
         </div>
       )}
       {deleting && (
-        <DeleteChat key={"delete:" + deleting.id} ui={ui} room={deleting} dismiss={() => askDelete(undefined)} />
+        <DeleteChat
+          key={"delete:" + deleting.id}
+          ui={ui}
+          room={deleting}
+          dismiss={() => askDelete(undefined)}
+        />
       )}
       <aside className="rooms">
         <header>
@@ -604,7 +609,7 @@ function MessageItem({
           )}
           {m.state !== "done" && <em>{m.state === "writing" ? "正在输入…" : "已中断"}</em>}
         </div>
-        {m.reply && (
+        {m.reply && m.link !== "follow" && (
           <button className="quote" onClick={() => jump(m.reply!)}>
             <CornerDownRight />
             {quoted ? quoted.name + " · " + quoted.text.slice(0, 75).replace(/[*_~]/g, "") : "定位引用消息"}
@@ -756,7 +761,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   const [only, pick] = useState<string[]>([]),
     [quota, cap] = useState(ui.data.settings.replies),
     [popup, menu] = useState(""),
-    [debug, inspect] = useState(""),
+    [debug, inspect] = useState<any[]>([]),
+    [eventIndex, selectEvent] = useState(0),
     [query, search] = useState(""),
     [found, results] = useState<Message[]>([])
   const area = useRef<HTMLTextAreaElement>(null),
@@ -959,11 +965,26 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     window.addEventListener("keydown", keys)
     return () => window.removeEventListener("keydown", keys)
   }, [running, edit])
+  const submitting = useRef(false)
+  async function refreshTrace(clear = false) {
+    const rows = await call("debug", clear ? { clear: r.id } : r.id)
+    inspect([...rows].reverse())
+    selectEvent(0)
+  }
   function send(action: any) {
     bottom.current = true
     return call("send", { key: r.id, action })
   }
   async function submit() {
+    if (submitting.current) return
+    submitting.current = true
+    try {
+      await submitOnce()
+    } finally {
+      submitting.current = false
+    }
+  }
+  async function submitOnce() {
     suggest(undefined)
     if (!input.trim()) return
     if (edit) await call("edit", { key: edit.id, text: input })
@@ -1384,7 +1405,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           {ui.data.settings.debug && (
             <button
               onClick={async () => {
-                inspect(JSON.stringify(await call("debug", r.id), null, 2) || "还没有请求")
+                await refreshTrace()
                 menu("上下文预览")
               }}
             >
@@ -1555,7 +1576,35 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               ))}
             </>
           ) : (
-            <pre>{debug}</pre>
+            ui.data.settings.debug && (
+              <>
+                <p>本地诊断包含聊天原文和人设，请勿直接分享。每个会话保留最近 32 个事件。</p>
+                <button onClick={() => refreshTrace()}>刷新记录</button>{" "}
+                <button onClick={() => refreshTrace(true)}>清空诊断</button>
+                {debug.length ? (
+                  <>
+                    <select
+                      aria-label="诊断事件"
+                      style={{ width: "100%" }}
+                      value={eventIndex}
+                      onChange={(e) => selectEvent(Number(e.target.value))}
+                    >
+                      {debug.map((x, i) => (
+                        <option key={x.序号} value={i}>
+                          #{x.序号} {new Date(x.时间).toLocaleTimeString()} · {x.事件} {x.任务} {x.模型}{" "}
+                          {x.状态}
+                        </option>
+                      ))}
+                    </select>
+                    <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
+                      {JSON.stringify(debug[eventIndex], null, 2)}
+                    </pre>
+                  </>
+                ) : (
+                  <p>还没有记录，发一条消息后再来看。</p>
+                )}
+              </>
+            )
           )}
         </Modal>
       )}

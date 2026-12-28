@@ -2,8 +2,13 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Character, Profile, Prompt, Provider, Room, Round, Secret, Usage } from "../types"
 import { id, Store, tokens } from "./db"
 import { encode, send, RemoteError, ReasoningOnly, type Job, type Meter } from "./protocol"
+import { Diagnostics } from "./diagnostics"
 import { retryDelay } from "./limits"
 export type Context = {
+  version?: number
+  validate?: () => void
+  snapshot?: Record<string, unknown>
+  target?: string
   message?: string
   onUsage?: (row: Usage) => void
   addressed?: boolean
@@ -49,6 +54,24 @@ function price(p: Provider, m: Profile, u: Meter, used: Usage[]) {
   return { gross, cost: Math.max(0, gross - credit), unknown: !m.priced && !inRate && !outRate }
 }
 export class Gateway {
+  readonly debug = new Diagnostics()
+  async diagnosticEvents(key: string) {
+    const rows = this.debug.get(key)?.events
+    if (!rows || !this.db.settings.debug) return []
+    // A key pasted in a previous turn may belong to a different connection.
+    const hidden: string[] = []
+    for (const p of this.db.all("providers")) {
+      const secret = await this.secret(p.id)
+      if (secret.key) hidden.push(secret.key)
+    }
+    return this.db.settings.debug && this.debug.has(key)
+      ? JSON.parse(
+          JSON.stringify(rows, (_, v) =>
+            typeof v === "string" ? hidden.reduce((s, k) => s.replaceAll(k, "[已隐藏]"), v) : v,
+          ),
+        )
+      : []
+  }
   active = new Map<string, number>()
   constructor(
     public db: Store,
@@ -228,10 +251,12 @@ export class Gateway {
           !this.db.get("providers", p.id)?.enabled
         )
           throw Error("连接配置已变更，请重试")
+        c.validate?.()
         const row = this.reserve(m, p, c, job, t, undefined, temporary),
           meter: Meter = {},
           timeout = AbortSignal.timeout(Math.max(1, p.timeout * 1000))
         const signal = AbortSignal.any([c.signal, timeout])
+        let finishTrace: (() => void) | undefined
         let text = ""
         try {
           if (job === "聊天") c.onAttempt?.(row.time, target ? m.model : undefined, recovering, temporary)
@@ -249,6 +274,11 @@ export class Gateway {
             },
             meter,
             !!target,
+            (body) => {
+              c.validate?.()
+              if (c.room && this.db.settings.debug)
+                finishTrace = this.debug.begin(c, row, body, p.protocol, secret)
+            },
           )
           signal.throwIfAborted()
           row.status = "成功"
@@ -343,6 +373,7 @@ export class Gateway {
               ),
             )
           this.db.usage(row)
+          finishTrace?.()
           c.onUsage?.(row)
         }
       }

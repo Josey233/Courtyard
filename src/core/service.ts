@@ -505,8 +505,10 @@ export class Service {
     this.scheduler.stop(m.room)
     this.scheduler.media.stop({ message: key })
     db.transaction(() => {
-      if (text == null) db.db.prepare("delete from messages where id=?").run(key)
-      else db.write({ ...m, text: requireText(text, "消息") })
+      if (text == null) {
+        db.db.prepare("delete from messages where id=?").run(key)
+        db.changedRoom(m.room)
+      } else db.write({ ...m, text: requireText(text, "消息") })
       for (const x of db.all("memories").filter((x) => x.source === key && x.auto))
         db.put("memories", { ...x, valid: false, updated: Date.now() })
       db.set("summary:" + m.room, null)

@@ -14,9 +14,7 @@ import {
 export const id = () => randomUUID() as string
 export const stamp = () => new Date().toISOString().replace(/[:.]/g, "-") + "-" + id().slice(0, 4)
 export function tokens(s: string) {
-  return Math.ceil(
-    s.replace(/[^\x00-\x7f]/g, "").length / 3 + (s.match(/[^\x00-\x7f]/g) || []).length * 1.3,
-  )
+  return Math.ceil(s.replace(/[^\x00-\x7f]/g, "").length / 3 + (s.match(/[^\x00-\x7f]/g) || []).length * 1.3)
 }
 export function terms(s: string) {
   const parts = s.toLowerCase().match(/[a-z\d_]+|[\p{Script=Han}]+/gu) || []
@@ -45,6 +43,13 @@ export function verify(file: string) {
   }
 }
 export class Store {
+  private revisions = new Map<string, number>()
+  revision(room: string) {
+    return this.revisions?.get(room) || 0
+  }
+  changedRoom(room: string) {
+    this.revisions.set(room, this.revision(room) + 1)
+  }
   db: DatabaseSync
   settings: Settings
   constructor(public dir: string) {
@@ -180,6 +185,7 @@ export class Store {
     if (kind === "providers") this.set("secret:" + key, null)
   }
   write(m: Message) {
+    if (m.state === "done") this.changedRoom(m.room)
     this.db
       .prepare(
         "INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
