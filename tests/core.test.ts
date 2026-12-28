@@ -489,6 +489,8 @@ test("GM 只读本局，安排发言，禁止队友擅改状态，结束后退�
   assert.deepEqual(first.spoken, ["c2", "c1"], JSON.stringify(first.errors))
   const sent = JSON.stringify(servers[0].logs[0].body)
   assert.match(sent, /保持恐怖/)
+  assert.match(sent, /只按剧情计时/)
+  assert.doesNotMatch(sent, /用户本地时间|UTC[+-]/)
   assert.doesNotMatch(sent, /秘密|PERSONA|fake-|测试群/)
   assert.match(JSON.stringify(servers[1].logs.at(-1)?.body), /GM 旁白.*雾笛响了/)
   servers[0].state.answer = JSON.stringify({
@@ -771,4 +773,30 @@ test("媒体 · 参考图、工作流和多协议接口的请求与返回格式"
     if (adapter === "fish") assert.equal(last.body.reference_id, "aria")
     if (adapter === "custom") assert.match(last.body.line, /你好/)
   }
+})
+
+import { localClock } from "../src/core/context"
+test("本地时间 · 跨年、跨日、开局隔离、结束后恢复及私聊", async (t) => {
+  assert.match(localClock(new Date(2026, 11, 31, 23, 59)), /2026-12-31 23:59 星期四 UTC[+-]\d\d:\d\d/)
+  assert.match(localClock(new Date(2027, 0, 1, 0, 1)), /2027-01-01 00:01 星期五/)
+  const { db, servers, room, run } = await setup(t)
+  const body = () => JSON.stringify(servers[0].logs.at(-1)?.body)
+  await run("昨晚的事", ["c0"])
+  assert.match(body(), /用户本地时间/)
+  const old = db.history(room.id)[0]
+  db.write({ ...old, time: new Date(2020, 5, 2, 23, 59).getTime() })
+  await run("昨天呢", ["c0"])
+  assert.match(body(), /2020-06-02 23:59/)
+  await run("开始情景模拟")
+  await run("游戏世界第三天凌晨两点。", ["c0"])
+  assert.match(body(), /只按剧情计时/)
+  assert.match(body(), /第三天凌晨两点/)
+  assert.doesNotMatch(body(), /用户本地时间|UTC[+-]|2020-06-02|当前时间/)
+  await run("游戏结束")
+  await run("现在几点", ["c0"])
+  assert.match(body(), /用户本地时间/)
+  assert.doesNotMatch(body(), /第三天凌晨两点|只按剧情计时/)
+  db.put("rooms", { ...room, kind: "private", members: ["c0"] })
+  await run("星期几", ["c0"])
+  assert.match(body(), /私聊.*用户本地时间/)
 })
