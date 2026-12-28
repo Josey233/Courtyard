@@ -44,6 +44,7 @@ async function main() {
     p.setDefaultTimeout(5000)
     p.on("pageerror", (err) => console.error("Error", err.message))
     await wait("启动服务并进入聊天")
+    assert.ok(await p.getByRole("button", { name: "检查更新", exact: true }).isVisible())
     await button("新手指引")
     await wait("第一次来庭院")
     await snap("guide")

@@ -31,8 +31,8 @@ for (const entry of ResEdit.Resource.IconGroupEntry.fromEntries(res.entries)) {
   )
 }
 const vi = ResEdit.Resource.VersionInfo.fromEntries(res.entries)[0]
-vi.setFileVersion(1, 3, 1, 0, 1033)
-vi.setProductVersion(1, 3, 1, 0, 1033)
+vi.setFileVersion(1, 3, 2, 0, 1033)
+vi.setProductVersion(1, 3, 2, 0, 1033)
 vi.setStringValues(
   { lang: 1033, codepage: 1200 },
   {

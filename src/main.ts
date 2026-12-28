@@ -1,5 +1,6 @@
 import {
   app,
+  net,
   BrowserWindow,
   Tray,
   Menu,
@@ -27,6 +28,8 @@ import { Store, verify, stamp } from "./core/db"
 import { readTranscript, insertTranscript, type ImportRow } from "./core/import"
 import { Service } from "./core/service"
 import { defaults, charDefaults, type Settings } from "./types"
+import { Updater } from "./core/update"
+const updater = new Updater()
 const root = app.isPackaged ? dirname(process.execPath) : join(process.cwd(), ".work", "dev")
 const home = join(root, "数据"),
   config = join(home, "local.json"),
@@ -311,6 +314,35 @@ async function switchData(restore: boolean) {
 let imported: ImportRow[] = []
 async function command(w: BrowserWindow, op: string, a: any) {
   switch (op) {
+    case "updateStatus":
+      return updater.status
+    case "cancelUpdate":
+      return updater.cancel()
+    case "checkUpdate":
+      return updater.run(
+        net.fetch.bind(net) as typeof fetch,
+        app.getVersion(),
+        root,
+        undefined,
+        async () => {},
+      )
+    case "installUpdate":
+      if (
+        !app.isPackaged ||
+        process.platform !== "win32" ||
+        process.arch !== "x64" ||
+        typeof a !== "string" ||
+        !a
+      )
+        throw Error("请使用 Windows x64 便携版")
+      return lifecycle(async () => {
+        await updater.run(net.fetch.bind(net) as typeof fetch, app.getVersion(), root, a, async () => {
+          if (quitting || svc?.scheduler.live.size) throw Error("请等当前回复结束再更新")
+          if (svc) svc.db.backup("更新前")
+          await stop()
+        })
+        app.quit()
+      })
     case "state":
       return snapshot()
     case "start":
@@ -562,6 +594,13 @@ else {
     })
   })
   app.whenReady().then(() => {
+    const failed = join(home, "update-failed")
+    if (existsSync(failed)) {
+      error = "上次更新未能替换程序文件，已恢复旧版。请检查文件是否被占用。"
+      try {
+        renameSync(failed, join(logs, "update-" + Date.now() + ".log"))
+      } catch {}
+    }
     Menu.setApplicationMenu(null)
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
     ipcMain.handle("command", async (event, op, a) => {

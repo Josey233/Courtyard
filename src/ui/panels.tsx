@@ -67,6 +67,92 @@ function Basics({ v, set }: { v: Settings; set: (s: Settings) => void }) {
   )
 }
 import { Guide } from "./comfort"
+function UpdateButton({ version }: { version: string }) {
+  const [open, show] = useState(false),
+    [status, report] = useState(""),
+    [pending, setPending] = useState(false)
+  const [asset, setAsset] = useState<{ version: string; size: number } | null>(null)
+  useEffect(() => {
+    if (!pending) return
+    const id = setInterval(
+      () =>
+        void call<string>("updateStatus").then((t) => {
+          if (t) report(t)
+        }),
+      300,
+    )
+    return () => clearInterval(id)
+  }, [pending])
+  async function run(install = false) {
+    show(true)
+    setPending(true)
+    report(install ? "准备下载…" : "正在检查更新…")
+    try {
+      if (install) {
+        await call("installUpdate", asset?.version)
+        return
+      }
+      setAsset(null)
+      const info = await call("checkUpdate")
+      setAsset(info)
+      report(
+        info
+          ? "发现新版本 v" + info.version + " · " + Math.ceil(info.size / 1048576) + " MB"
+          : "当前已是最新正式版",
+      )
+    } catch (e) {
+      report((e as Error).message + "。可稍后重试。")
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <>
+      <button title={"当前版本 v" + version} onClick={() => run()}>
+        <RefreshCw />
+        检查更新
+      </button>
+      {open && (
+        <Modal
+          title={"庭院 · 当前版本 v" + version}
+          close={() => {
+            if (!pending) show(false)
+          }}
+        >
+          <p role="status">{status}</p>
+          {asset && (
+            <p>
+              请先保存未提交的修改。下载并校验后，庭院会自动退出、替换程序并重新启动。聊天记录、人设和 API
+              配置会保留。
+            </p>
+          )}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+            {pending ? (
+              <button
+                className="outline"
+                disabled={status.includes("重启")}
+                onClick={() => call("cancelUpdate")}
+              >
+                取消
+              </button>
+            ) : (
+              <>
+                <button className="outline" onClick={() => show(false)}>
+                  关闭
+                </button>
+                {asset && (
+                  <button className="primary" onClick={() => run(true)}>
+                    下载并重启更新
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
 export function Launcher({ data }: { data: Snapshot }) {
   const [v, set] = useState<Settings | null>(null),
     [busy, loading] = useState(false)
@@ -125,6 +211,7 @@ export function Launcher({ data }: { data: Snapshot }) {
         {data.error && <p className="warn">{data.error}</p>}
         <div className="utilities">
           <Guide />
+          <UpdateButton version={data.version} />
           <button onClick={() => set(data.settings)}>
             <Settings2 />
             基础设置
@@ -168,6 +255,7 @@ export function SettingsPage({ ui }: { ui: UI }) {
   return (
     <div className="page narrow">
       <Header title="设置" desc="设置保存在本机。费用按你填写的统一币种估算。">
+        <UpdateButton version={ui.data.version} />
         <button className="outline" onClick={() => call("launcher")}>
           启动器
         </button>
