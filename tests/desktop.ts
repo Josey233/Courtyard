@@ -244,7 +244,7 @@ async function main() {
     await p.locator(".memberPick").nth(0).click()
     await p.locator(".memberPick").nth(1).click()
     await button("保存")
-    servers[0].state.answer = "可以先从 **一杯热茶** 开始。@东篱 觉得呢？"
+    servers[0].state.answer = "我最近在研究红茶。可以先从 **一杯热茶** 开始。@东篱 觉得呢？"
     servers[1].state.answer = "同意，配上刚烤好的点心吧。"
     servers[0].state.firstDelay = 1700
     servers[1].state.busyOnce = true
@@ -550,7 +550,12 @@ async function main() {
       console.log("Multiple groups, join, remove, dissolve and restore OK")
     }
     await button("记忆")
-    await wait("@西窗 记住我喜欢红茶，周末喝点什么")
+    await wait("我喜欢红茶")
+    await button("角色近况")
+    await p.getByLabel("筛选角色").selectOption({ index: 1 })
+    await p.locator(".mem").filter({ hasText: "近期兴趣" }).first().waitFor()
+    await snap("states")
+    await button("记忆库")
     await snap("memory")
     await button("用量")
     await pause(200)

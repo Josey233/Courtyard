@@ -10,6 +10,7 @@ import {
   charDefaults,
   profileDefaults,
   providerDefaults,
+  isDynamic,
   memoryDefaults,
   type Secret,
   type Entities,
@@ -271,6 +272,22 @@ export class Service {
         updated: now,
         created: old?.created || now,
       }
+      m.provenance = old?.provenance || ""
+      if (isDynamic(m) || (old && isDynamic(old))) {
+        if (
+          !old ||
+          !isDynamic(old) ||
+          m.slot !== old.slot ||
+          m.owner !== old.owner ||
+          m.room !== old.room ||
+          m.scope !== "room" ||
+          m.kind !== old.kind ||
+          m.source !== old.source ||
+          JSON.stringify(m.people) !== JSON.stringify(old.people) ||
+          m.truth !== old.truth
+        )
+          throw Error("动态状态仅限原角色和当前聊天，请单独创建共享记忆")
+      }
       checkNumber(m.importance, 0, 100)
       checkNumber(m.confidence, 0, 100)
       if (m.scope === "private" && !db.get("characters", m.owner)) throw Error("请选择私聊角色")
@@ -278,7 +295,12 @@ export class Service {
       if (!sameScope && m.scope === "room" && !db.get("rooms", m.room)) throw Error("请选择聊天")
       if (
         old &&
-        (old.text !== m.text || old.scope !== m.scope || old.room !== m.room || old.owner !== m.owner)
+        (old.text !== m.text ||
+          old.truth !== m.truth ||
+          old.kind !== m.kind ||
+          old.scope !== m.scope ||
+          old.room !== m.room ||
+          old.owner !== m.owner)
       )
         m.auto = false
       if (!sameScope && m.scope === "room" && m.owner && !db.get("rooms", m.room)?.members.includes(m.owner))

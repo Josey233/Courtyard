@@ -41,6 +41,7 @@ import {
   profileDefaults,
   charDefaults,
   memoryDefaults,
+  isDynamic,
   type Character,
   type Provider,
   type Profile,
@@ -626,7 +627,12 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
         ) : (
           <>
             {f("text", "记忆内容", "area")}
-            {v.scope === "room" && (
+            {isDynamic(v) && (
+              <small className="full">
+                仅当前聊天里的原角色可用。修改内容后锁定，自动更新不会覆盖你的修订。
+              </small>
+            )}
+            {!isDynamic(v) && v.scope === "room" && (
               <label>
                 谁能回忆
                 <select value={v.owner || ""} onChange={(e) => patch("owner", e.target.value)}>
@@ -668,44 +674,56 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
               </select>
             </label>
             {v.expires > 0 && <small className="full">到期后停止从记忆中调用。原聊天记录仍保留。</small>}
-            <Fold name="记忆范围与详细设置" show={!v.source || !!v.id}>
-              {f(
-                "kind",
-                "类别",
-                opts("用户偏好", "角色私忆", "群聊共享", "角色关系", "事件档案", "提取候选"),
-              )}
-              {f(
-                "truth",
-                "信息性质",
-                opts("用户陈述", "AI 推断", "玩笑", "虚构设定", "情景模拟", "已过时", "待核实"),
-              )}
-              {f("scope", "可见范围", [
-                ["room", "仅此聊天"],
-                ["private", "仅与指定角色私聊"],
-                ["global", "全局共享"],
-              ])}
-              {v.scope === "private"
-                ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
-                : v.scope === "room"
-                  ? f("room", "聊天", [
-                      ["", "请选择"],
-                      ...options(ui.data.rooms),
-                      ...(v.id && v.room && !ui.data.rooms.some((r) => r.id === v.room)
-                        ? options([{ id: v.room, name: "原聊天（已关闭）" }])
-                        : []),
-                    ])
-                  : null}
-              {f("importance", "重要度 / 100", "number")}
-              {f("confidence", "可信度 / 100", "number")}
-              {f("valid", "启用", "bool")}
-              {f("pinned", "固定", "bool")}
-              <span className="full">相关角色</span>
-              <ToggleList
-                items={options(ui.data.characters)}
-                values={v.people}
-                set={(x) => patch("people", x)}
-              />
-            </Fold>
+            {!isDynamic(v) && (
+              <Fold name="记忆范围与详细设置" show={!v.source || !!v.id}>
+                {f(
+                  "kind",
+                  "类别",
+                  opts(
+                    "用户偏好",
+                    "共同经历",
+                    "庭院文化",
+                    "临时情景",
+                    "角色私忆",
+                    "群聊共享",
+                    "角色关系",
+                    "事件档案",
+                    "提取候选",
+                  ),
+                )}
+                {f(
+                  "truth",
+                  "信息性质",
+                  opts("用户陈述", "AI 推断", "玩笑", "虚构设定", "情景模拟", "已过时", "待核实"),
+                )}
+                {f("scope", "可见范围", [
+                  ["room", "仅此聊天"],
+                  ["private", "仅与指定角色私聊"],
+                  ["global", "全局共享"],
+                ])}
+                {v.scope === "private"
+                  ? f("owner", "指定角色", [["", "请选择"], ...options(ui.data.characters)])
+                  : v.scope === "room"
+                    ? f("room", "聊天", [
+                        ["", "请选择"],
+                        ...options(ui.data.rooms),
+                        ...(v.id && v.room && !ui.data.rooms.some((r) => r.id === v.room)
+                          ? options([{ id: v.room, name: "原聊天（已关闭）" }])
+                          : []),
+                      ])
+                    : null}
+                {f("importance", "重要度 / 100", "number")}
+                {f("confidence", "可信度 / 100", "number")}
+                {f("valid", "启用", "bool")}
+                {f("pinned", "固定", "bool")}
+                <span className="full">相关角色</span>
+                <ToggleList
+                  items={options(ui.data.characters)}
+                  values={v.people}
+                  set={(x) => patch("people", x)}
+                />
+              </Fold>
+            )}
           </>
         )}
       </div>

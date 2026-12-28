@@ -37,6 +37,7 @@ import {
   type Item,
   Frame,
 } from "./kit"
+import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
 function Basics({ v, set }: { v: Settings; set: (s: Settings) => void }) {
@@ -307,6 +308,10 @@ export function SettingsPage({ ui }: { ui: UI }) {
             Gemini 原生协议。
           </p>
           {f("autoMemory", "自动提取记忆", "bool")}
+          {f("dynamics", "角色动态状态（本地）", "bool")}
+          <small className="full">
+            自动提取开启时，角色可从自己的发言中留下近况。关闭动态状态后停止更新和调用，已有内容保留。
+          </small>
           {f("onEnd", "在回合结束时提取", "bool")}
           {f("every", "累计消息数触发", "number")}
           {f("minutes", "间隔分钟（回合后检查）", "number")}
@@ -374,6 +379,9 @@ export function SettingsPage({ ui }: { ui: UI }) {
   )
 }
 export function Memories({ ui }: { ui: UI }) {
+  const [states, tab] = useState(false),
+    [actor, choose] = useState(""),
+    [past, history] = useState(false)
   const [items, set] = useState<Memory[]>([]),
     [q, search] = useState(""),
     [source, view] = useState<Message>(),
@@ -381,7 +389,16 @@ export function Memories({ ui }: { ui: UI }) {
   useEffect(() => {
     call("memories").then(set)
   }, [ui.rev])
-  const filtered = items.filter((x) => (x.text + x.kind + x.truth).includes(q))
+  const nameOf = (id: string) => ui.data.characters.find((c) => c.id === id)?.name || "已移除角色"
+  const filtered = items.filter(
+    (x) =>
+      isDynamic(x) === states &&
+      (!states ||
+        ((!room || x.room === room) &&
+          (!actor || x.owner === actor) &&
+          (past || (x.valid && (!x.expires || x.expires > Date.now()))))) &&
+      (x.text + x.kind + x.truth + (x.owner ? nameOf(x.owner) : "")).includes(q),
+  )
   const label = (m: Memory) =>
     m.scope === "global"
       ? "全局共享"
@@ -393,35 +410,87 @@ export function Memories({ ui }: { ui: UI }) {
   return (
     <div className="page">
       <Header title="记忆" desc="固定重要细节，核对来源，管理谁能看到它。">
-        <button className="primary" onClick={() => ui.open("memories")}>
-          <Plus />
-          添加记忆
-        </button>
+        {!states && (
+          <button className="primary" onClick={() => ui.open("memories")}>
+            <Plus />
+            添加记忆
+          </button>
+        )}
       </Header>
+      <div className="chips">
+        <button className={!states ? "chosen" : "outline"} onClick={() => tab(false)}>
+          记忆库
+        </button>
+        <button className={states ? "chosen" : "outline"} onClick={() => tab(true)}>
+          角色近况
+        </button>
+      </div>
+      {states && (
+        <>
+          <p>
+            {!ui.data.settings.dynamics
+              ? "已暂停更新和调用。"
+              : !ui.data.settings.autoMemory
+                ? "自动提取已关闭。"
+                : ""}
+            近况只给当前聊天里的角色本人参考。群里的原话大家仍能看到。点内容可修改，固定后仍会到期。
+          </p>
+          <div className="tools">
+            <select
+              aria-label="筛选角色"
+              style={{ width: 200 }}
+              value={actor}
+              onChange={(e) => choose(e.target.value)}
+            >
+              <option value="">全部角色</option>
+              {ui.data.characters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <label className="toggle">
+              显示过期与旧状态
+              <input type="checkbox" checked={past} onChange={(e) => history(e.target.checked)} />
+            </label>
+          </div>
+        </>
+      )}
       <div className="tools">
         <label className="find">
           <Search />
           <input placeholder="搜索内容、类别或性质" value={q} onChange={(e) => search(e.target.value)} />
         </label>
         <i />
-        <button className="outline" onClick={() => call("export", { kind: "memories" })}>
-          <FileDown />
-          导出
-        </button>
-        <button
-          className="outline"
-          onClick={async () => {
-            await call("index")
-            toast("本地索引已重建")
-          }}
-        >
-          <Database />
-          重建索引
-        </button>
+        {!states && (
+          <>
+            <button
+              className="outline"
+              title="包含所有聊天的记忆和角色近况"
+              onClick={() =>
+                confirm("导出全部记忆和所有角色近况？文件包含私人内容，请妥善保管。") &&
+                call("export", { kind: "memories" })
+              }
+            >
+              <FileDown />
+              导出
+            </button>
+            <button
+              className="outline"
+              onClick={async () => {
+                await call("index")
+                toast("本地索引已重建")
+              }}
+            >
+              <Database />
+              重建索引
+            </button>
+          </>
+        )}
       </div>
       <div className="tools">
         <select style={{ width: 210 }} value={room} onChange={(e) => select(e.target.value)}>
-          <option value="">选择聊天</option>
+          <option value="">{states ? "全部聊天" : "选择聊天"}</option>
           {ui.data.rooms.map((x) => (
             <option key={x.id} value={x.id}>
               {x.name}
@@ -431,7 +500,7 @@ export function Memories({ ui }: { ui: UI }) {
         <button
           disabled={!room}
           onClick={async () => {
-            if (confirm("从此聊天的全部原文重新提取？已配置的辅助模型可能产生费用。")) {
+            if (confirm("从此聊天全部原文重新提取记忆和已开启的角色近况？已配置的辅助模型可能产生费用。")) {
               await call("extract", room)
               toast("提取完成")
             }
@@ -441,9 +510,15 @@ export function Memories({ ui }: { ui: UI }) {
           重新提取
         </button>
         <i />
-        <small>{filtered.length} 条记忆</small>
+        <small>
+          {filtered.length} 条{states ? "近况" : "记忆"}
+        </small>
       </div>
-      {!filtered.length && <Blank>还没有匹配的记忆。</Blank>}
+      {!filtered.length && (
+        <Blank>
+          {states ? "还没有匹配的近况。只有角色明确表达感受、偏好或想法时才可能出现。" : "还没有匹配的记忆。"}
+        </Blank>
+      )}
       {filtered.map((m) => (
         <div
           key={m.id}
@@ -459,6 +534,9 @@ export function Memories({ ui }: { ui: UI }) {
           <div className="grow clickable" onClick={() => ui.open("memories", m)}>
             <p>
               {label(m)}　·　{m.kind}　·　{m.truth}　·　{date(m.updated)}
+              {states && m.people[0] ? " · 对" + nameOf(m.people[0]) : ""}
+              {states && !m.auto ? " · 手动修订" : ""}
+              {!states && m.auto ? " · 可信度 " + m.confidence + "%" : ""}
               {m.expires ? (m.expires <= Date.now() ? " · 已过期" : " · 到期 " + date(m.expires)) : ""}
               {m.owner ? " · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "指定角色") : ""}
             </p>
@@ -476,7 +554,10 @@ export function Memories({ ui }: { ui: UI }) {
               <TextQuote />
             </button>
           )}
-          <button onClick={() => call("save", { kind: "memories", value: { ...m, valid: !m.valid } })}>
+          <button
+            disabled={states && m.truth === "已过时"}
+            onClick={() => call("save", { kind: "memories", value: { ...m, valid: !m.valid } })}
+          >
             {m.valid ? "禁用" : "启用"}
           </button>
           <button

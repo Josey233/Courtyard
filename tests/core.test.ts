@@ -492,7 +492,7 @@ test("12 调度、向量、记忆统一统计；费用和请求限额", async (t
   for (const name of ["judge", "embed", "extract"])
     db.put("profiles", { ...profileDefaults, name, model: name, id: name, provider: "p0" })
   db.configure({ judge: "judge", extract: "extract", embed: "embed" })
-  await run("记住我喜欢散步")
+  await run("我喜欢散步")
   db.put("memories", { ...db.all("memories")[0], pinned: true })
   await run("散步", ["c0"])
   const usage = db.usages()
@@ -1060,4 +1060,227 @@ test("随机接话只邀请一人，跳过上一位和被禁言的成员", async
   const r = await sch.run(room.id, { more: true, limit: 5 })
   assert.deepEqual(r.spoken, ["c1"])
   assert.equal(r.requests, 1)
+})
+
+import { userNotes, developments, day } from "../src/core/dynamics"
+import { isDynamic } from "../src/types"
+import { context as buildContext } from "../src/core/context"
+test("记忆分流 · 临时动作、假设、问句、玩笑、引文、闲聊不写入长期事实", () => {
+  for (const text of [
+    "今天吃了什么？",
+    "我们走吧",
+    "（我喜欢海风）",
+    "你说「我喜欢游泳」",
+    "我喜欢迟到，开玩笑的",
+    "如果我喜欢红茶呢",
+    "我在看电影",
+    "今晚我好困",
+    "我的角色设定是诗人",
+    "记住我的密码是123",
+    "我喜欢你刚才那句话",
+    "我叫了个外卖",
+  ])
+    assert.deepEqual(userNotes(text), [], text)
+  assert.deepEqual(
+    userNotes("@甲 记住我喜欢红茶，周末喝什么？").map((x) => x.text),
+    ["我喜欢红茶"],
+  )
+  assert.equal(userNotes("我们上次一起完成了拼图")[0].kind, "共同经历")
+  assert.equal(userNotes("本群的暗号是绿灯")[0].kind, "庭院文化")
+  assert.equal(userNotes("记住今晚暂时叫我队长")[0].ttl, 2 * day)
+})
+test("角色近况 · 关系单向、本人同房可见，跨群、旁人、转发、故事和辅助向量隔离", async (t) => {
+  const { db, sch, room, chars, servers, run } = await setup(t)
+  servers[0].state.answer = "我觉得乙很靠谱。我有点委屈。我最近在研究潜水。"
+  await run("说两句", ["c0"])
+  const notes = db.all("memories")
+  assert.deepEqual(
+    notes.map((x) => x.kind),
+    ["角色关系", "短期情绪", "近期兴趣"],
+  )
+  assert.ok(
+    notes.every(
+      (m) => isDynamic(m) && m.scope === "room" && m.owner === "c0" && m.source && m.truth === "角色自述",
+    ),
+  )
+  assert.equal(servers[0].logs.length, 1)
+  const relation = notes[0]
+  assert.deepEqual(relation.people, ["c1"])
+  assert.ok(allowed(relation, room, chars[0]))
+  assert.ok(!allowed(relation, room, chars[1]) && !allowed(relation, room, chars[2]))
+  assert.ok(!allowed(relation, { ...room, id: "other" }, chars[0]))
+  assert.ok(!allowed(relation, { ...room, members: ["c0", "c2"] }, chars[0]))
+  assert.ok(!allowed(relation, { ...room, story: newStory() }, chars[0]))
+  const svc = new Service(
+    db,
+    { seal: async (x) => x, open: async (x) => x, confirm: async () => true },
+    () => {},
+  )
+  await assert.rejects(svc.save("memories", { ...relation, scope: "global", owner: "" }))
+  db.configure({ recent: 1, summary: 0, embed: "m2" })
+  db.write({
+    id: id(),
+    round: id(),
+    room: room.id,
+    author: "",
+    name: "我",
+    text: "乙想聊潜水",
+    time: Date.now(),
+    state: "done",
+  })
+  const get = async (i: number) =>
+    await buildContext(
+      db,
+      sch.memory,
+      { room, actor: chars[i], signal: new AbortController().signal },
+      db.get("profiles", "m0")!,
+    )
+  const mine = await get(0)
+  assert.match(mine.facts, /委屈/)
+  assert.match(mine.facts, /对乙/)
+  assert.match(mine.facts, /潜水/)
+  assert.doesNotMatch(mine.base, /调侃倾向|可补充观点|可[以]?反驳/)
+  assert.equal((await get(1)).facts, "")
+  assert.equal(servers[2].logs.length, 0)
+  db.configure({ dynamics: false })
+  assert.equal((await get(0)).facts, "")
+})
+test("角色近况 · 只取明确表达，修订、过期、固定和重复提取", async (t) => {
+  const { db, room, sch, chars } = await setup(t)
+  let n = 0
+  const add = (text: string, author = "c0") => {
+    const msg = db.write({
+      id: id(),
+      round: id(),
+      room: room.id,
+      author,
+      name: author,
+      text,
+      time: Date.now() + n++,
+      state: "done",
+    })
+    sch.memory.local(room, [msg])
+    return msg
+  }
+  add("（轻轻摇尾巴）@乙 真的吗？")
+  add("我们昨天一起去过火星。用户住在火星。")
+  assert.equal(db.all("memories").length, 0)
+  add("我有点紧张。我偏爱茉莉茶。我还在琢磨天文钟。")
+  add("我很安心。我不喜欢茉莉茶了。")
+  const live = () => db.all("memories").filter((m) => m.valid)
+  assert.deepEqual(
+    live().map((m) => m.text),
+    ["天文钟", "很安心", "不喜欢茉莉茶了"],
+  )
+  add("我想明白了。我气消了。")
+  assert.deepEqual(
+    live().map((m) => m.text),
+    ["不喜欢茉莉茶了"],
+  )
+  const same = add("我不喜欢茉莉茶了。")
+  assert.equal(live()[0].source, same.id)
+  assert.equal(live().length, 1)
+  db.put("memories", { ...live()[0], pinned: true })
+  add("我喜欢茉莉茶。")
+  assert.equal(live().length, 1)
+  assert.ok(!allowed({ ...live()[0], expires: Date.now() - 1 }, room, chars[0]))
+  const reply = add("好呀", "c1")
+  const acts = developments({ ...reply, author: "c0", text: "以后我就叫你小钟吧" }, room, chars, reply)
+  assert.equal(acts[0].peer, "c1")
+  assert.match(acts[0].text, /小钟/)
+  const count = db.all("memories").length
+  await sch.memory.extract({ room, signal: new AbortController().signal }, true)
+  assert.equal(db.all("memories").length, count)
+})
+test("兼容旧记忆 · 旧版自动对白保留可查但不默认召回，手工固定继续使用", async (t) => {
+  const { db, room, sch, chars } = await setup(t)
+  const m = {
+    ...memoryDefaults,
+    room: room.id,
+    id: id(),
+    text: "甲：@乙 你今天想喝什么",
+    auto: true,
+    truth: "AI 推断",
+    kind: "角色关系",
+    created: 1,
+    updated: 1,
+  }
+  const { provenance, ...legacy } = m
+  db.put("memories", legacy as typeof m)
+  const pin = db.put("memories", {
+    ...legacy,
+    id: id(),
+    text: "保留老资料",
+    auto: false,
+    pinned: true,
+  } as typeof m)
+  const hits = await sch.memory.recall(
+    { actor: chars[0], room, signal: new AbortController().signal },
+    "今天想喝什么",
+    new Set(),
+  )
+  assert.deepEqual(
+    hits.map((x) => x.id),
+    [pin.id],
+  )
+  assert.equal(db.all("memories").length, 2)
+})
+test("群里自然沉默不继续挨个追问，手动点名仍然优先", async (t) => {
+  const { run, servers } = await setup(t)
+  for (const server of servers) server.state.answer = "[[SILENT]]"
+  const result = await run("嗯。")
+  assert.equal(result.requests, 1)
+  assert.deepEqual(result.spoken, [])
+  servers[1].state.answer = "在呀。"
+  assert.deepEqual((await run("@乙 在吗")).spoken, ["c1"])
+})
+
+test("提取助手只筛短句，拒绝的修订不覆盖旧值，角色近况不外送", async (t) => {
+  const { db, run, servers } = await setup(t)
+  db.configure({ extract: "m2" })
+  servers[0].state.answer = "我最近在研究银河。"
+  servers[2].state.answer = "[]"
+  await run("记住我的城市是广州", ["c0"])
+  await run("晚安", ["c0"])
+  assert.equal(servers[2].logs.length, 0)
+  await run("我的城市是成都，随口一说的闲聊。", ["c0"])
+  assert.equal(servers[2].logs.length, 1)
+  const sent = JSON.stringify(servers[2].logs[0].body)
+  assert.match(sent, /成都/)
+  assert.doesNotMatch(sent, /银河|随口一说|广州/)
+  const live = db.all("memories").filter((x) => x.valid)
+  assert.ok(live.some((x) => x.text.includes("广州")))
+  assert.ok(!live.some((x) => x.text.includes("成都")))
+  servers[2].state.answer = '["我编造的事实"]'
+  await run("我喜欢柠檬", ["c0"])
+  assert.ok(!db.all("memories").some((x) => x.text.includes("编造")))
+  assert.ok(db.all("memories").some((x) => x.text.includes("柠檬")))
+})
+test("情绪和印象按角色分别修订，关闭近况后不写入；手动编辑不被覆盖", async (t) => {
+  const { db, room, run, servers } = await setup(t)
+  const svc = new Service(
+    db,
+    { seal: async (x) => x, open: async (x) => x, confirm: async () => true },
+    () => {},
+  )
+  servers[0].state.answer = "我觉得乙很细心。我有点难过。"
+  servers[2].state.answer = "我觉得乙太冒失了。我很开心。"
+  await run("你们觉得呢", ["c0", "c2"])
+  const notes = () => db.all("memories").filter((m) => m.valid && m.kind === "短期情绪")
+  assert.equal(notes().length, 2)
+  const first = notes().find((m) => m.owner === "c0")!
+  await svc.save("memories", { ...first, text: "已经平静" })
+  servers[0].state.answer = "我很生气。我觉得乙很可靠。"
+  await run("再聊聊", ["c0"])
+  assert.equal(db.get("memories", first.id)?.text, "已经平静")
+  assert.equal(notes().length, 2)
+  const relation = db.all("memories").filter((m) => m.valid && m.kind === "角色关系" && m.owner === "c0")
+  assert.equal(relation.length, 1)
+  assert.match(relation[0].text, /可靠/)
+  db.configure({ dynamics: false })
+  servers[0].state.answer = "我最近在研究编织。"
+  await run("聊聊", ["c0"])
+  assert.ok(!db.all("memories").some((m) => m.text.includes("编织")))
+  svc.edit(relation[0].source)
+  assert.equal(db.get("memories", relation[0].id)?.valid, false)
 })

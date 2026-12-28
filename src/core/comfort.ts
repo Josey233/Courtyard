@@ -39,9 +39,9 @@ export function conversationHints(
       hints.push("距你在这里发言约" + own)
     if (hints.length) hints.push("无须特意提及间隔")
   }
-  if (s.rhythm && prior.length) hints.push("接话延续语气，换题随新话题")
-  if (group && s.varied && rows.some((x) => x.round === turn && x.author)) hints.push("不复述已有观点")
-  if (s.casual) hints.push("闲聊可简短，正事按需展开")
+  if (s.rhythm && prior.length) hints.push("延续你自己的心情，也可以自然转开话题")
+  if (group && s.varied && rows.some((x) => x.round === turn && x.author)) hints.push("可以附和，不复述整段话")
+  if (s.casual) hints.push("闲聊可以只接梗或表达感受，不必给建议或收尾")
   return hints.length ? "\n" + hints.join("，") + "。" : ""
 }
 

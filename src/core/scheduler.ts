@@ -4,7 +4,9 @@ import { drawTag, rejectsImage, isImageRequest, withoutDraw } from "../media"
 import { gmRequest, parsePlan } from "./gm"
 import { bind, type Character, type Message, type Room, type Round, type WaitClock } from "../types"
 import { id, Store, terms } from "./db"
-import { MemoryEngine } from "./memory"
+import { affinity } from "./dynamics"
+import { isDynamic } from "../types"
+import { allowed, MemoryEngine } from "./memory"
 import { Gateway, type Context } from "./gateway"
 import { context } from "./context"
 import { encode } from "./protocol"
@@ -338,6 +340,10 @@ export class Scheduler {
         !members.some((c) => this.media.actors[c.id]?.image.enabled)
       )
         round.errors.push("当前发言人还未启用生图，请在角色能力里配置")
+      const states =
+        s.dynamics && !room.story && !mode && !only && s.memory && s.recall
+          ? this.db.all("memories").filter((x) => isDynamic(x) && x.room === room.id)
+          : []
       const tried = new Map<string, number>()
       let replyTo = trigger?.id || redo?.reply || last?.id
       while (round.left > 0 && round.requests < requestCap) {
@@ -355,6 +361,13 @@ export class Scheduler {
           )
           .map((c) => {
             const x = score(c, text, latest, previous, quoted)
+            const interest = affinity(
+              states.filter((m) => allowed(m, room, c)),
+              text + " " + latest,
+              last?.author,
+            )
+            x.rank += interest
+            x.relevance += interest
             if (
               requested &&
               !drew &&
@@ -390,7 +403,7 @@ export class Scheduler {
           try {
             const answer = await this.api.call({ ...judge, stream: false }, ctx, "调度", {
               system:
-                "选下一位有必要发言的成员。只返回列表中的整数序号，从 1 开始，无需补充则返回 0。禁止代答。",
+                "按聊天氛围选一位可能想接话的成员，闲聊、玩笑、附和都可以。只返回从1开始的序号，自然停下则返回0。",
               history: [
                 {
                   role: "user",
@@ -406,7 +419,13 @@ export class Scheduler {
             if (candidates[n - 1]) {
               pick = candidates[n - 1]
               join = true
-            } else if (!first && n === 0) break
+            } else if (
+              answer.trim() === "0" &&
+              !quoted &&
+              !requested &&
+              (!first || (room.kind === "group" && candidates.every((x) => x.c.silent)))
+            )
+              break
           } catch (e) {
             check()
             round.errors.push("调度：" + (e as Error).message)
@@ -415,7 +434,7 @@ export class Scheduler {
         const c = pick.c
         if (!join) {
           const chance =
-            c.add || c.debate
+            c.add || c.debate || pick.relevance > 0
               ? ((s.mode === "高自主" ? 0.9 : s.mode === "经济" ? 0 : 0.5) * (c.active + c.interrupt)) / 150
               : 0
           if (Math.random() >= chance) break
@@ -575,6 +594,7 @@ export class Scheduler {
             this.db.put("rounds", round)
           } else {
             if (l.current) this.db.db.prepare("delete from messages where id=?").run(draft.id)
+            if (answer.trim() === silent && !who.addressed && !mode && !only) break
             if (who.addressed) round.errors.push(c.name + "：本轮未给出可见回复")
           }
         } catch (e) {

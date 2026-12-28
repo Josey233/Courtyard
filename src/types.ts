@@ -163,6 +163,7 @@ export const defaults = {
   minutes: 30,
   onEnd: true,
   autoMemory: true,
+  dynamics: true,
   theme: "浅色",
   scene: "picnic",
   wallpaper: true,
@@ -176,6 +177,7 @@ export type Settings = typeof defaults
 export const memoryDefaults = {
   expires: 0,
   text: "",
+  provenance: "",
   kind: "用户偏好",
   scope: "room",
   room: "",
@@ -190,6 +192,7 @@ export const memoryDefaults = {
   slot: "",
   auto: false,
 }
+export const isDynamic = (m: { slot?: string }) => m.slot?.startsWith("state:") === true
 export type Memory = typeof memoryDefaults & { id: string; created: number; updated: number }
 export type Usage = {
   message?: string
