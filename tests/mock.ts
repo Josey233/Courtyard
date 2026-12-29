@@ -7,6 +7,7 @@ export async function mock(label: string) {
     cache: undefined as number | undefined,
     failure: "",
     answer: label + "收到",
+    answers: [] as string[],
     delay: 0,
     firstDelay: 0,
     busyOnce: false,
@@ -80,7 +81,7 @@ export async function mock(label: string) {
     const g = url.includes("Content"),
       a = url.endsWith("/messages"),
       r = url.endsWith("/responses")
-    let msg = state.answer
+    let msg = state.answers.shift() ?? state.answer
     if (body.model === "judge") msg = "1"
     if (body.model === "extract") msg = "[0]"
     if (body.model === "digest") msg = "压缩完成"
@@ -110,7 +111,14 @@ export async function mock(label: string) {
         }
         if (state.delay) await new Promise((ok) => setTimeout(ok, state.delay))
       }
-      if (g)
+      if (fail === "达到上限") {
+        emit({ choices: [{ delta: {}, finish_reason: "length" }] })
+        emit({
+          choices: [],
+          usage: { completion_tokens: 1024, completion_tokens_details: { reasoning_tokens: 948 } },
+        })
+        res.write("data: [DONE]\n\n")
+      } else if (g)
         emit({
           candidates: [{ finishReason: "STOP" }],
           usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },

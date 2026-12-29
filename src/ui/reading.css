@@ -768,3 +768,14 @@ select:focus {
 .mentionList button:hover {
   box-shadow: inset 0 0 0 1px var(--glow);
 }
+.mentionAll {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--green);
+}

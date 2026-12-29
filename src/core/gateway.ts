@@ -289,31 +289,39 @@ export class Gateway {
           if (job === "质量检测" || job === "主持") throw Error(reason)
           if (temporary) throw Error("备用模型 " + m.model + " 回复失败 · " + reason)
           if (recovering) throw Error("补答失败 · " + reason)
+          const silicon = m.model === "Qwen/Qwen3.8-27B" && new URL(p.url).hostname === "api.siliconflow.cn"
+          const bailian =
+            m.model === "glm-5.4" &&
+            p.url.replace(/\/+$/, "") === "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1" &&
+            (m.caps.includes("max") || m.caps.includes("newMax")) &&
+            meter.output === m.max &&
+            !(m.caps.includes("reason") && m.reason) &&
+            !(m.caps.includes("extra") && m.extra.trim())
           if (
             e instanceof ReasoningOnly &&
             job === "聊天" &&
-            c.addressed &&
+            ((c.addressed && silicon) || bailian) &&
             !text &&
             !signal.aborted &&
-            m.model === "Qwen/Qwen3.8-27B" &&
             p.protocol === "chat" &&
-            new URL(p.url).hostname === "api.siliconflow.cn" &&
             (!c.round || c.round.requests < (c.round.requestCap || this.db.settings.requests)) &&
             Date.now() + 1000 < (c.deadline ?? Infinity)
           ) {
             recovering = true
             notice = "仅收到推理，正在准备补答"
             waitMs = 500
-            row.status = reason + "，临时关闭思考补答一次"
-            m = {
-              ...m,
-              reason: "",
-              caps: [...m.caps, "extra"],
-              extra: JSON.stringify({
-                ...(m.caps.includes("extra") ? JSON.parse(m.extra || "{}") : {}),
-                enable_thinking: false,
-              }),
-            }
+            row.status = bailian ? "推理占满输出，临时用 low 补答一次" : reason + "，临时关闭思考补答一次"
+            m = bailian
+              ? { ...m, reason: "low", caps: [...new Set([...m.caps, "reason"])] }
+              : {
+                  ...m,
+                  reason: "",
+                  caps: [...m.caps, "extra"],
+                  extra: JSON.stringify({
+                    ...(m.caps.includes("extra") ? JSON.parse(m.extra || "{}") : {}),
+                    enable_thinking: false,
+                  }),
+                }
             continue
           }
           if (e instanceof RemoteError && e.limit) {

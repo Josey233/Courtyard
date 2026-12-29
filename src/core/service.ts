@@ -124,7 +124,10 @@ export class Service {
     checkNumber(v.surge ?? 20, 0, 100000)
     if (v.surge != null && !Number.isInteger(v.surge)) throw Error("用量提醒次数请填整数")
     if (v.drafts === false) this.db.db.prepare("delete from meta where k like 'draft:%'").run()
-    this.db.configure(fields(this.db.settings, v))
+    const avatar = typeof v.userAvatar === "string" ? v.userAvatar : ""
+    if (avatar && (!/^data:image\/(png|webp|jpeg);base64,/.test(avatar) || avatar.length > 512 * 1024))
+      throw Error("头像格式或体积无效")
+    this.db.configure(fields(this.db.settings, { ...v, userAvatar: avatar }))
   }
   async save(kind: Entities, v: any) {
     const db = this.db,
@@ -273,6 +276,7 @@ export class Service {
         created: old?.created || now,
       }
       m.provenance = old?.provenance || ""
+      if (!m.pinned || isDynamic(m)) m.always = false
       if (isDynamic(m) || (old && isDynamic(old))) {
         if (
           !old ||

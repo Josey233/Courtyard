@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 import {
   Avatar,
+  cropAvatar,
   call,
   Modal,
   Fold,
@@ -93,7 +94,10 @@ function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) 
       {f("stream", "流式输出", "bool")}
       {f("confirm", "每次调用前确认", "bool")}
       <Fold name="模型能力与推理参数">
-        <p className="full">按模型文档选中支持的参数。未勾选的参数不会发送。Claude 必需输出上限。</p>
+        <p className="full">
+          仅勾选模型支持的参数。Claude
+          必需输出上限。部分模型的思考和正文共用这个上限，长文要给两者都留出空间。缓存看输入里重复的部分。
+        </p>
         <ToggleList items={caps} values={v.caps} set={(x) => patch("caps", x)} />
         {controls(v, f)}
       </Fold>
@@ -293,26 +297,13 @@ function CharacterFields({ ui, v, set }: { ui: UI; v: Character; set: (v: any) =
             accept="image/png,image/jpeg,image/webp"
             onChange={async (e) => {
               const file = e.target.files?.[0]
+              e.target.value = ""
               if (!file) return
-              if (file.size > 3e6) return toast("请选择 3 MB 内的图片")
-              const bitmap = await createImageBitmap(file),
-                canvas = document.createElement("canvas"),
-                size = Math.min(bitmap.width, bitmap.height)
-              canvas.width = canvas.height = 256
-              canvas
-                .getContext("2d")!
-                .drawImage(
-                  bitmap,
-                  (bitmap.width - size) / 2,
-                  (bitmap.height - size) / 2,
-                  size,
-                  size,
-                  0,
-                  0,
-                  256,
-                  256,
-                )
-              set({ ...v, portrait: "", avatar: canvas.toDataURL("image/webp", 0.92) })
+              try {
+                set({ ...v, portrait: "", avatar: await cropAvatar(file) })
+              } catch (err) {
+                toast((err as Error).message)
+              }
             }}
           />
         </label>
@@ -715,7 +706,8 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
                 {f("importance", "重要度 / 100", "number")}
                 {f("confidence", "可信度 / 100", "number")}
                 {f("valid", "启用", "bool")}
-                {f("pinned", "固定", "bool")}
+                {f("pinned", "固定 · 相关时优先", "bool")}
+                {v.pinned && f("always", "每轮都带上这条记忆", "bool")}
                 <span className="full">相关角色</span>
                 <ToggleList
                   items={options(ui.data.characters)}
@@ -747,7 +739,14 @@ function Actions({ ui, kind, v }: { ui: UI; kind: string; v: any }) {
       <button
         title="删除"
         className="danger"
-        onClick={() => confirm("删除「" + v.name + "」？") && call("remove", { kind, key: v.id })}
+        onClick={() =>
+          confirm(
+            "删除「" +
+              v.name +
+              "」？" +
+              (kind === "providers" ? "该连接将从用量统计移除，已发生的消耗仍计入预算。" : ""),
+          ) && call("remove", { kind, key: v.id })
+        }
       >
         <Trash2 />
       </button>

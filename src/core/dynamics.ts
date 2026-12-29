@@ -85,8 +85,17 @@ export function developments(m: Message, r: Room, cast: Character[], reply?: Mes
     const slot = "state:" + key
     notes.set(slot, { kind, text, ttl: days * day, slot, peer })
   }
+  const speaker = cast.find((c) => c.id === m.author)
+  const selfNames = new Set(["本姑娘", "人家", "我自己"])
+  // Only use self-references declared by this speaker, never other members' names.
+  for (const field of [speaker?.persona, speaker?.style, speaker?.rules, speaker?.bio]) {
+    for (const match of (field || "").matchAll(/自称(?:为)?[\s「“『"']*(本\p{Script=Han}{1,4})(?=$|[\s\p{P}])/gu))
+      selfNames.add(match[1])
+  }
+  const prefixes = [...selfNames].sort((a, b) => b.length - a.length)
   for (const raw of clauses(m.text)) {
-    const s = raw.replace(/^(?:本喵|本龙|本姑娘|人家|我自己)/, "我").replace(/[喵啦呀啊哦吧～~]+$/, "")
+    const prefix = prefixes.find((name) => raw.startsWith(name))
+    const s = (prefix ? "我" + raw.slice(prefix.length) : raw).replace(/[喵啦呀啊哦吧～~]+$/, "")
     const mood = s.match(
       /^我(?:现在|还是|还有点|有点|真的|突然|终于|很|好|真|挺|觉得|心里|心情|不再|已经|不|没|太|还){0,4}(开心|高兴|生气|难过|委屈|紧张|失落|害羞|烦躁|安心|兴奋|担心|沮丧|期待|吃醋|感动|放心|释然|松了口气)(?:了|多了|极了)?$/,
     )
@@ -166,12 +175,13 @@ export function developments(m: Message, r: Room, cast: Character[], reply?: Mes
   return [...notes.values()].slice(0, 3)
 }
 
-export function relevant(text: string, query: string) {
-  const words = new Set(
+export function topicWords(query: string) {
+  return new Set(
     terms(query)
       .split(" ")
       .filter(
         (w) =>
+          w.length >= 2 &&
           ![
             "喜欢",
             "我喜",
@@ -200,6 +210,9 @@ export function relevant(text: string, query: string) {
           ].includes(w),
       ),
   )
+}
+export function relevant(text: string, query: string) {
+  const words = topicWords(query)
   return terms(text)
     .split(" ")
     .filter((w) => w.length >= 2 && words.has(w)).length

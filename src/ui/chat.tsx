@@ -30,8 +30,9 @@ import {
   ArrowDown,
   Settings2,
   MessageCirclePlus,
+  Camera,
 } from "lucide-react"
-import { Avatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
+import { Avatar, cropAvatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
 import type { Room, Retained, Memory, Character, Message, Round, WaitClock } from "../types"
 import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
@@ -562,6 +563,8 @@ function MessageItem({
   present,
   voice,
   c,
+  userAvatar,
+  onUserAvatar,
   quoted,
   jump,
   action,
@@ -570,6 +573,8 @@ function MessageItem({
   voice: boolean
   m: Message
   c?: Character
+  userAvatar?: string
+  onUserAvatar?: () => void
   quoted?: Message
   jump: (m: string) => void
   action: (op: string, m: Message) => void
@@ -583,6 +588,23 @@ function MessageItem({
         <span className="gmIcon">
           <Drama />
         </span>
+      ) : own ? (
+        <button
+          type="button"
+          title="点击更换我的头像"
+          onClick={onUserAvatar}
+          style={{
+            background: "transparent",
+            border: 0,
+            padding: 0,
+            cursor: "pointer",
+            lineHeight: 0,
+            flex: "none",
+            alignSelf: "flex-start",
+          }}
+        >
+          <Avatar c={{ name: m.name, avatar: userAvatar }} title={m.name} size={36} />
+        </button>
       ) : (
         <Avatar c={c} title={m.name} size={36} />
       )}
@@ -815,7 +837,9 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   const running = ui.data.running[r.id]
   const available = (c: Character) => !r.story || (r.story.cast[c.id] ?? "在场") === "在场"
   const active = chars.filter(available)
+  const unmutedActive = active.filter((c) => !r.muted.includes(c.id))
   const [mention, suggest] = useState<{ start: number; end: number; query: string; index: number }>()
+  const [myAvatar, showMyAvatar] = useState(false)
   const mentionList = useRef<HTMLDivElement>(null)
   function lookup(el: HTMLTextAreaElement) {
     const end = el.selectionStart
@@ -825,12 +849,21 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     if (/[\w.+-]$/.test(el.value.slice(0, start))) return suggest(undefined)
     suggest({ start, end, query: match[1].toLowerCase(), index: 0 })
   }
-  const optionsForMention = mention
-    ? active.filter(
-        (c) =>
-          !r.muted.includes(c.id) &&
-          [c.name, c.nick, c.aliases].some((s) => s?.toLowerCase().includes(mention.query)),
-      )
+  type MentionItem =
+    | { kind: "char"; id: string; char: Character }
+    | { kind: "all"; id: "__all__"; name: string; count: number }
+  const optionsForMention: MentionItem[] = mention
+    ? [
+        ...unmutedActive
+          .filter((c) => [c.name, c.nick, c.aliases].some((s) => s?.toLowerCase().includes(mention.query)))
+          .map((char): MentionItem => ({ kind: "char", id: char.id, char })),
+        ...(r.kind === "group" &&
+        unmutedActive.length >= 2 &&
+        (!mention.query ||
+          ["所有成员", "所有人", "全体成员", "全体", "all"].some((k) => k.includes(mention.query)))
+          ? [{ kind: "all" as const, id: "__all__" as const, name: "所有成员", count: unmutedActive.length }]
+          : []),
+      ]
     : []
   const focusIndex = mention && optionsForMention.length ? mention.index % optionsForMention.length : 0
   const highlighted = optionsForMention[focusIndex]
@@ -849,9 +882,10 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       if (text.endsWith("@")) lookup(el)
     })
   }
-  function chooseMention(c: Character) {
-    if (mention)
-      insert("@" + c.name + (/\s/.test(input[mention.end] || "") ? "" : " "), mention.start, mention.end)
+  function chooseMention(item: MentionItem) {
+    if (!mention) return
+    const label = item.kind === "all" ? "所有成员" : item.char.name
+    insert("@" + label + (/\s/.test(input[mention.end] || "") ? "" : " "), mention.start, mention.end)
   }
   const changeStory = async (op: string, actor?: string, state?: string) => {
     await call("story", { key: r.id, op, actor, state })
@@ -1173,6 +1207,8 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                 key={m.id}
                 m={m}
                 c={ui.data.characters.find((c) => c.id === m.author)}
+                userAvatar={ui.data.settings.userAvatar}
+                onUserAvatar={() => showMyAvatar(true)}
                 quoted={messages.find((x) => x.id === m.reply)}
                 jump={target}
                 action={action}
@@ -1224,19 +1260,31 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               <div>
                 提到成员 <small>↑ ↓ 选择　Enter 确定　Esc 关闭</small>
               </div>
-              {optionsForMention.map((c, i) => (
+              {optionsForMention.map((item, i) => (
                 <button
                   type="button"
                   tabIndex={-1}
                   role="option"
                   id={"mention-" + i}
-                  key={c.id}
+                  key={item.id}
                   aria-selected={i === focusIndex}
-                  onClick={() => chooseMention(c)}
+                  onClick={() => chooseMention(item)}
                 >
-                  <Avatar c={c} size={30} />
-                  <b>{c.name}</b>
-                  {c.nick && c.nick !== c.name && <small>{c.nick}</small>}
+                  {item.kind === "all" ? (
+                    <>
+                      <span className="mentionAll">
+                        <UsersRound size={16} />
+                      </span>
+                      <b>所有成员</b>
+                      <small>共 {item.count} 人</small>
+                    </>
+                  ) : (
+                    <>
+                      <Avatar c={item.char} size={30} />
+                      <b>{item.char.name}</b>
+                      {item.char.nick && item.char.nick !== item.char.name && <small>{item.char.nick}</small>}
+                    </>
+                  )}
                 </button>
               ))}
             </div>
@@ -1303,6 +1351,21 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             >
               <AtSign />
             </button>
+            {r.kind === "group" && unmutedActive.length >= 2 && (
+              <button
+                title="@所有成员"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const el = area.current!
+                  const pos = el.selectionStart
+                  const prefix = /[\w.+-]$/.test(input.slice(0, pos)) ? " " : ""
+                  const suffix = /\s/.test(input[el.selectionEnd] || "") ? "" : " "
+                  insert(prefix + "@所有成员" + suffix, pos, el.selectionEnd)
+                }}
+              >
+                <UsersRound />
+              </button>
+            )}
             <RoomMedia ui={ui} room={r} />
             <button title="本回合设置" onClick={() => menu("本回合设置")}>
               <SlidersHorizontal />
@@ -1606,6 +1669,46 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
               </>
             )
           )}
+        </Modal>
+      )}
+      {myAvatar && (
+        <Modal title="我的头像" close={() => showMyAvatar(false)}>
+          <div className="identity full" style={{ justifyContent: "center", padding: "12px 0" }}>
+            <Avatar c={{ name: "我", avatar: ui.data.settings.userAvatar }} size={72} />
+            <label className="outline button">
+              <Camera />
+              上传头像
+              <input
+                hidden
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ""
+                  if (!file) return
+                  try {
+                    const userAvatar = await cropAvatar(file)
+                    await call("settings", { ...ui.data.settings, userAvatar })
+                    toast("头像已更新")
+                    showMyAvatar(false)
+                  } catch (err) {
+                    toast((err as Error).message)
+                  }
+                }}
+              />
+            </label>
+            {ui.data.settings.userAvatar && (
+              <button
+                onClick={async () => {
+                  await call("settings", { ...ui.data.settings, userAvatar: "" })
+                  toast("已移除头像")
+                  showMyAvatar(false)
+                }}
+              >
+                移除
+              </button>
+            )}
+          </div>
         </Modal>
       )}
     </>

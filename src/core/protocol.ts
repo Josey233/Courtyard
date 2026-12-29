@@ -320,7 +320,13 @@ export async function send(
     let result = "",
       finish = ""
     const collect = (e: any) => {
-      finish = e.choices?.[0]?.finish_reason || finish
+      finish =
+        e.choices?.[0]?.finish_reason ||
+        e.candidates?.[0]?.finishReason ||
+        e.delta?.stop_reason ||
+        e.stop_reason ||
+        e.incomplete_details?.reason ||
+        finish
       return parseEvent(e, u, google || classifyFailures)
     }
     const append = (s: string) => {
@@ -373,6 +379,15 @@ export async function send(
           if (sequences.has(e.sequence_number)) return
           sequences.add(e.sequence_number)
         }
+        if (
+          e.type === "response.incomplete" &&
+          e.response?.incomplete_details?.reason === "max_output_tokens"
+        ) {
+          collect(e)
+          finish = "max_output_tokens"
+          done = closed = true
+          return
+        }
         if (e.type === "response.failed" || e.type === "response.incomplete")
           throw new RemoteError("模型未完整返回")
         const piece = collect(e)
@@ -403,13 +418,19 @@ export async function send(
       event(buffer + decoder.decode())
       if (!done) throw new RemoteError("流式响应意外中断")
     }
+    const exhausted = ["length", "MAX_TOKENS", "max_tokens", "max_output_tokens"].includes(finish)
     if (
       !result.trim() &&
       (u.reasoning || 0) > 0 &&
       u.output === u.reasoning &&
-      (!finish || finish === "stop" || finish === "length")
+      (!finish || finish === "stop" || exhausted)
     )
-      throw new ReasoningOnly("模型只返回推理用量，没有正文")
+      throw new ReasoningOnly(
+        exhausted || ((m.caps.includes("max") || m.caps.includes("newMax")) && u.output === m.max)
+          ? "推理用完了输出上限（" + u.output + " tokens），没有正文。可提高输出上限或调低推理强度"
+          : "模型只返回推理用量，没有正文",
+      )
+    if (exhausted) throw new RemoteError("输出达到上限，回复未完成。可提高输出上限或调低推理强度")
     if (!result.trim()) throw new RemoteError("无文本回复，请检查模型、内容限制或输出上限")
     return result
   } catch (e) {

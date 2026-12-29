@@ -217,4 +217,21 @@ export class Store {
   usages(since = 0) {
     return this.rows<Usage>("SELECT body FROM requests WHERE time>=? order by time desc", since)
   }
+  // Reports follow live connection IDs. Keep the billing ledger intact so
+  // deleting a connection cannot reset the daily/monthly spending limits.
+  reportedUsages(since = 0, round?: string) {
+    const providers = new Set(
+      this.db
+        .prepare("SELECT id FROM docs WHERE kind='providers'")
+        .all()
+        .map((p) => String(p.id)),
+    )
+    const rows = round
+      ? this.rows<Usage>(
+          "SELECT body FROM requests WHERE json_extract(body,'$.round')=? order by time",
+          round,
+        )
+      : this.usages(since)
+    return rows.filter((x) => x.provider === "local-sapi" || providers.has(x.provider))
+  }
 }

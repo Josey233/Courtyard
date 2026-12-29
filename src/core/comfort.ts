@@ -36,12 +36,13 @@ export function conversationHints(
       now - mine.time >= 3600000 &&
       !rows.some((x) => x.author === actor && x.round === turn)
     )
-      hints.push("距你在这里发言约" + own)
-    if (hints.length) hints.push("无须特意提及间隔")
+      hints.push("距你上次说话约" + own)
+    if (hints.length) hints.push("不必特意提起时间间隔")
   }
-  if (s.rhythm && prior.length) hints.push("延续你自己的心情，也可以自然转开话题")
-  if (group && s.varied && rows.some((x) => x.round === turn && x.author)) hints.push("可以附和，不复述整段话")
-  if (s.casual) hints.push("闲聊可以只接梗或表达感受，不必给建议或收尾")
+  if (s.rhythm && prior.length && !hints.length) hints.push("心情可以自然延续，换话题也行")
+  if (group && s.varied && rows.some((x) => x.round === turn && x.author))
+    hints.push("别人刚说过的观点就别复述了，顺着聊或直接回用户都行")
+  if (s.casual) hints.push("像熟人群聊那样自然短回，别客套也别硬找话题")
   return hints.length ? "\n" + hints.join("，") + "。" : ""
 }
 

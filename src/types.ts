@@ -36,7 +36,7 @@ export const profileDefaults = {
   provider: "",
   model: "",
   context: 32768,
-  max: 1024,
+  max: 4096,
   stream: true,
   temperature: "",
   topP: "",
@@ -95,6 +95,7 @@ export type Presence = (typeof rolesInStory)[number]
 export type Story = {
   gm?: { profile: string; provider: string; url: string; model: string; direction: string }
   id: string
+  premise?: string
   cast: Record<string, Presence>
   initial: Record<string, Presence>
 }
@@ -168,6 +169,7 @@ export const defaults = {
   theme: "浅色",
   scene: "picnic",
   wallpaper: true,
+  userAvatar: "",
   auto: false,
   tray: false,
   minTray: false,
@@ -189,6 +191,7 @@ export const memoryDefaults = {
   confidence: 95,
   valid: true,
   pinned: false,
+  always: false,
   truth: "用户陈述",
   slot: "",
   auto: false,

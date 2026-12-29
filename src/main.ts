@@ -88,7 +88,10 @@ function snapshot() {
   const db = svc?.db
   return {
     views: db ? Object.fromEntries(db.all("rooms").map((r) => [r.id, roomView(db, r)])) : {},
-    warning: db && db.settings.surge ? warning(db.usages(Date.now() - 300000), db.settings.surge) : undefined,
+    warning:
+      db && db.settings.surge
+        ? warning(db.reportedUsages(Date.now() - 300000), db.settings.surge)
+        : undefined,
     media: svc?.scheduler.media.view,
     ready: !!svc && !svc.closing,
     version: app.getVersion(),
@@ -416,7 +419,7 @@ async function command(w: BrowserWindow, op: string, a: any) {
     case "charges": {
       const m = db.message(a)
       if (!m?.round) return []
-      return db.rows("SELECT body FROM requests WHERE json_extract(body,'$.round')=? order by time", m.round)
+      return db.reportedUsages(0, m.round)
     }
     case "capabilities":
       return media.saveActor(a.key, a.value)
@@ -523,7 +526,7 @@ async function command(w: BrowserWindow, op: string, a: any) {
         .filter((x) => x.cid === a)
         .reverse()
     case "usage":
-      return db.usages()
+      return db.reportedUsages()
     case "quality":
       return s.quality.state()
     case "runQuality":

@@ -141,7 +141,7 @@ export function Receipt({ message, close }: { message: Message; close: () => voi
             </section>
           ))}
           <small>
-            费用按本机填写的价格估算，包含重试。旧消息和用户发言可查看整轮记录。重新生成的历史费用仍保留在用量页。
+            费用按本机填写的价格估算，包含重试。小收据和用量页都不显示已删除连接，预算保留原有消耗。
           </small>
         </div>
       )}

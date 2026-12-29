@@ -21,8 +21,11 @@ import {
   ArrowRight,
   Sun,
   Moon,
+  Camera,
 } from "lucide-react"
 import {
+  Avatar,
+  cropAvatar,
   call,
   Modal,
   Fold,
@@ -41,10 +44,35 @@ import { cacheStats, modelGroups, modelKey, usageSince } from "../cacheUsage"
 import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
-function Basics({ v, set }: { v: Settings; set: (s: Settings) => void }) {
+function Basics({ v, set, showAvatar = true }: { v: Settings; set: (s: Settings) => void; showAvatar?: boolean }) {
   const { f, patch } = form(v, set)
   return (
     <>
+      {showAvatar && (
+        <div className="identity full">
+          <Avatar c={{ name: "我", avatar: v.userAvatar }} size={65} />
+          <label className="outline button">
+            <Camera />
+            上传我的头像
+            <input
+              hidden
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={async (e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ""
+                if (!file) return
+                try {
+                  patch("userAvatar", await cropAvatar(file))
+                } catch (err) {
+                  toast((err as Error).message)
+                }
+              }}
+            />
+          </label>
+          {v.userAvatar && <button onClick={() => patch("userAvatar", "")}>移除</button>}
+        </div>
+      )}
       <label className="full">
         外观
         <div className="chips">
@@ -243,7 +271,7 @@ export function Launcher({ data }: { data: Snapshot }) {
           }}
         >
           <div className="grid">
-            <Basics v={v} set={set} />
+            <Basics v={v} set={set} showAvatar={false} />
           </div>
         </Modal>
       )}
@@ -275,7 +303,9 @@ export function SettingsPage({ ui }: { ui: UI }) {
       <div className="grid">
         <Basics v={v} set={set} />
         <Fold name="日常聊天">
-          <p className="full">只在合适时给角色简短提示，不额外调用模型。跑团和独立讨论沿用各自规则。</p>
+          <p className="full">
+            隔一阵再聊会收起无关的旧话题。需要接上文时，角色可以多用一次请求回看。引用原消息可直接接着聊。跑团和独立讨论沿用各自规则。
+          </p>
           {f("gaps", "感知发言间隔", "bool")}
           {f("rhythm", "延续话题与语气", "bool")}
           {f("varied", "群聊少重复", "bool")}
@@ -531,7 +561,7 @@ export function Memories({ ui }: { ui: UI }) {
         >
           <button
             className={m.pinned ? "text" : ""}
-            title="切换固定"
+            title="固定后相关时优先，点开记忆可设为每轮带上"
             onClick={() => call("save", { kind: "memories", value: { ...m, pinned: !m.pinned } })}
           >
             <Pin />
@@ -541,6 +571,7 @@ export function Memories({ ui }: { ui: UI }) {
               {label(m)}　·　{m.kind}　·　{m.truth}　·　{date(m.updated)}
               {states && m.people[0] ? " · 对" + nameOf(m.people[0]) : ""}
               {states && !m.auto ? " · 手动修订" : ""}
+              {m.pinned && m.always ? " · 每轮带上" : ""}
               {!states && m.auto ? " · 可信度 " + m.confidence + "%" : ""}
               {m.expires ? (m.expires <= Date.now() ? " · 已过期" : " · 到期 " + date(m.expires)) : ""}
               {m.owner ? " · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "指定角色") : ""}
@@ -770,7 +801,7 @@ export function UsagePage({ ui }: { ui: UI }) {
   const cost = (a: Usage[]) => sum(a, "cost").toFixed(6) + (a.some((u) => u.unknown) ? " *" : "")
   return (
     <div className="page usagePage">
-      <Header title="用量" desc="包括测试、重试与辅助请求。单价来自本地设置。">
+      <Header title="用量" desc="已删除的连接不再显示。实际发生过的请求仍计入预算。">
         <button className="outline" onClick={() => ui.go("设置")}>
           预算设置
           <ChevronRight />

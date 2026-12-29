@@ -60,6 +60,31 @@ export const date = (n: number) =>
     minute: "2-digit",
     hour12: false,
   })
+export async function cropAvatar(file: File): Promise<string> {
+  if (file.size > 3e6) throw Error("请选择 3 MB 内的图片")
+  const bitmap = await createImageBitmap(file)
+  try {
+    const canvas = document.createElement("canvas")
+    const size = Math.min(bitmap.width, bitmap.height)
+    canvas.width = canvas.height = 256
+    canvas
+      .getContext("2d")!
+      .drawImage(
+        bitmap,
+        (bitmap.width - size) / 2,
+        (bitmap.height - size) / 2,
+        size,
+        size,
+        0,
+        0,
+        256,
+        256,
+      )
+    return canvas.toDataURL("image/webp", 0.92)
+  } finally {
+    bitmap.close()
+  }
+}
 export function Avatar({ c, size = 42, title }: { c?: Partial<Character>; size?: number; title?: string }) {
   const name = title || c?.name || "我"
   const builtin = findPortrait(c?.portrait)

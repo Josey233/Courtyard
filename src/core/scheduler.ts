@@ -8,7 +8,7 @@ import { affinity } from "./dynamics"
 import { isDynamic } from "../types"
 import { allowed, MemoryEngine } from "./memory"
 import { Gateway, type Context } from "./gateway"
-import { context } from "./context"
+import { activeStart, context, lookBack } from "./context"
 
 import {
   castFor,
@@ -43,6 +43,30 @@ function named(c: Character, text: string, roster: Character[]) {
 function unquoted(text: string) {
   return text.replace(/(?:^|\n)\s*>[^\n]*|"[^"]*"|「[^」]*」|“[^”]*”|《[^》]*》|\x60[^\x60]*\x60/g, (s) =>
     " ".repeat(s.length),
+  )
+}
+export function mentionsAll(text: string) {
+  return /(?:^|[\s，,。！？!?、；;：:])[@＠](?:所有成员|所有人|全体成员|全体|all)(?=$|[\s，,。！？!?、；;：:])/iu.test(
+    unquoted(text),
+  )
+}
+export function callsEveryone(text: string) {
+  const s = unquoted(text).trim()
+  if (!s) return false
+  if (
+    /^(?:大家|各位|全员|大伙儿?|你们(?:几个|几个家伙|五个|几位)?)[，,\s]*(?:早上好|早安|早呀|早啊|上午好|中午好|午安|下午好|晚上好|晚安|新年好|过年好|好呀|好啊|哈喽|嗨|hi|hello)(?:[！!~～。\s]|$)/iu.test(
+      s,
+    )
+  )
+    return true
+  if (
+    /^(?:大家|各位|全员|大伙儿?|你们(?:几个|五个|几位)?)?[，,\s]*(?:都在吗|全员在线吗|都在线吗|人齐了吗|都出来|全员集合|出来冒泡|都冒泡)[？?！!~～。\s]*$/u.test(
+      s,
+    )
+  )
+    return true
+  return /(?:每个人|每人|大家每人都|全员都|所有人都|你们几个都|你们五个都|各位都|都出来).{0,8}(?:说|答|回|来一个|起一个|投一票|表个态|冒泡|聊聊|发表)/u.test(
+    s,
   )
 }
 // A character mentioned in the story is not necessarily being addressed.
@@ -85,10 +109,19 @@ function score(
   recent: Message[],
   roster: Character[],
   quoted?: string,
+  daily = false,
 ) {
   const last = recent.at(-1),
     words = terms(c.interests + " " + c.personality + " " + c.bio).split(" ")
-  const topic = words.filter((w) => w.length >= 2 && (text + latest).toLowerCase().includes(w)).length
+  const topic = words.filter(
+    (w) => w.length >= 2 && (daily ? text : text + latest).toLowerCase().includes(w),
+  ).length
+  // A long reply creates many incidental matches. It can interest someone,
+  // but shouldn't by itself obligate the next person to speak.
+  const peerInterest =
+    daily && latest && c.add
+      ? Math.min(16, words.filter((w) => w.length >= 2 && latest.toLowerCase().includes(w)).length * 4)
+      : 0
   const referred = aliases(c).some((n) => unquoted(text).includes(n))
   const count = recent.filter((x) => x.author === c.id).length
   const direct = named(c, text, roster),
@@ -103,14 +136,29 @@ function score(
     direct,
     called,
     relevance,
-    rank: relevance + c.active * 0.6 + (last?.author === c.id ? 19 : 0) - count * 8 + Math.random() * 20,
+    rank:
+      relevance +
+      peerInterest +
+      c.active * 0.6 +
+      (last?.author === c.id ? 19 : 0) -
+      count * 8 +
+      Math.random() * 20,
   }
 }
 const silent = "[[SILENT]]"
-function visible(text: string, others: string[]) {
+function escapeRegExp(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+function visible(text: string, others: string[], selfName = "") {
   const s = text.trimStart()
-  if (!s || silent.startsWith(s) || s.startsWith(silent)) return ""
-  let value = text.split(silent)[0]
+  if (!s || silent.startsWith(s) || s.startsWith(silent) || lookBack.startsWith(s) || s.startsWith(lookBack))
+    return ""
+  let value = text
+    .split(silent)[0]
+    .replace(/^\s*\[(?:本人|群聊成员|回应对象|本轮用户|用户|GM 旁白)[^\]]*\]\s*/u, "")
+  if (selfName) {
+    value = value.replace(new RegExp("^\\s*" + escapeRegExp(selfName) + "[：:]\\s*"), "")
+  }
   for (const name of ["用户", ...others])
     for (const colon of ["：", ":"]) {
       if (value.trimStart().startsWith(name + colon)) return ""
@@ -167,7 +215,7 @@ export class Scheduler {
     this.stop(key)
     const limit = redo || action.more ? 1 : Math.max(1, Math.min(Math.floor(action.limit || s.replies), 50))
     const mode = action.discussion
-    const requestCap = mode ? Math.min(s.requests, Math.max(1, action.requests || s.requests)) : s.requests
+    let requestCap = mode ? Math.min(s.requests, Math.max(1, action.requests || s.requests)) : s.requests
     const costCap = mode ? Math.min(s.roundCost || Infinity, action.cost || s.roundCost || 0) : s.roundCost
     const round: Round = {
       mode,
@@ -261,10 +309,15 @@ export class Scheduler {
         return round
       }
       let only = redo ? [redo.author] : action.only?.length ? action.only : null
+      const allExplicit = !only && !mode && !room.story?.gm && room.kind === "group" && !!trigger && mentionsAll(text)
       const addressed = trigger && !mode && room.kind === "group" ? addressees(members, text) : []
-      const autoDirected = !only && addressed.length > 0
+      const allImplicit =
+        !only && !allExplicit && !mode && !room.story?.gm && room.kind === "group" && !!trigger && addressed.length === 0 && callsEveryone(text)
+      let allMode = allExplicit || allImplicit
+      const autoDirected = !only && !allExplicit && addressed.length > 0
       if (
         !only &&
+        !allMode &&
         !mode &&
         trigger &&
         /只有|只让|仅让|单独|独自|只要|仅限|只请|(?:只|仅)\s*[@＠]|其他人.*(?:别|不要|沉默)|一个人回|只.*(?:发言|回答|回复)/.test(
@@ -280,6 +333,7 @@ export class Scheduler {
       // Preserve explicit @ hand-offs after a single @ question, never random fill-ins.
       let relay =
         !only &&
+        !allMode &&
         addressed.length === 1 &&
         members.some((c) => c.id === addressed[0] && named(c, text, roster))
       if (autoDirected) only = addressed
@@ -362,6 +416,24 @@ export class Scheduler {
         members = [next]
         only = [next.id]
       }
+      const enableAllMode = (firstId?: string) => {
+        allMode = true
+        relay = false
+        const ids = members.map((c) => c.id)
+        only = firstId && ids.includes(firstId) ? [firstId, ...ids.filter((x) => x !== firstId)] : ids
+        const needed = ids.length
+        if (needed > round.limit) {
+          const diff = needed - round.limit
+          round.limit = needed
+          round.left += diff
+        }
+        const minReqs = Math.max(requestCap, round.requests + needed + 3)
+        if (minReqs > requestCap) {
+          requestCap = minReqs
+          round.requestCap = requestCap
+        }
+      }
+      if (allMode && members.length) enableAllMode()
       if (!members.length && !round.errors.length && !planned)
         round.errors.push(
           room.story
@@ -382,6 +454,8 @@ export class Scheduler {
           ? this.db.all("memories").filter((x) => isDynamic(x) && x.room === room.id)
           : []
       const tried = new Map<string, number>()
+      const daily = !mode && !room.story
+      let expanded = false
 
       while (round.left > 0 && round.requests < requestCap) {
         check()
@@ -400,6 +474,10 @@ export class Scheduler {
           last = previous.at(-1)
         }
         const latest = round.spoken.length ? last?.text || "" : ""
+        const recent =
+          daily && trigger
+            ? previous.slice(activeStart([...previous.filter((x) => x.round !== round.id), trigger]))
+            : previous
         const independent = mode === "独立讨论" && members.some((x) => !tried.has(x.id))
         const candidates = members
           .filter((c) => present(room, c.id))
@@ -407,15 +485,15 @@ export class Scheduler {
           .filter(
             (c) =>
               (tried.get(c.id) || 0) <
-                (planned || independent || (autoDirected && !relay) ? 1 : mode ? limit : s.each) &&
+                (planned || independent || allMode || (autoDirected && !relay) ? 1 : mode ? limit : s.each) &&
               (s.consecutive || round.spoken.at(-1) !== c.id),
           )
           .map((c) => {
-            const x = score(c, text, latest, previous, roster, round.spoken.length ? undefined : quoted)
+            const x = score(c, text, latest, recent, roster, round.spoken.length ? undefined : quoted, daily)
             const interest = affinity(
               states.filter((m) => allowed(m, room, c)),
-              text + " " + latest,
-              last?.author,
+              daily ? text : text + " " + latest,
+              recent.at(-1)?.author,
             )
             x.rank += interest
             x.relevance += interest
@@ -429,7 +507,7 @@ export class Scheduler {
             return x
           })
           .sort((a, b) =>
-            planned
+            planned || allMode
               ? only!.indexOf(a.c.id) - only!.indexOf(b.c.id)
               : autoDirected && !relay
                 ? addressed.indexOf(a.c.id) - addressed.indexOf(b.c.id)
@@ -443,7 +521,7 @@ export class Scheduler {
         let pick =
           (first && !only && !mode && quoted && candidates.find((x) => x.c.id === quoted)) || candidates[0]
         let judged = false
-        let join = !!mode || first || pick.direct || pick.called || !!only || pick.relevance >= 55
+        let join = !!mode || first || pick.direct || pick.called || !!only || (!daily && pick.relevance >= 55)
         const judge = this.db.get("profiles", s.judge)
         if (
           !mode &&
@@ -458,31 +536,46 @@ export class Scheduler {
           (candidates.length > 1 || !first)
         ) {
           try {
+            const allowAllJudge = first && room.kind === "group" && !allMode
             const answer = await this.api.call({ ...judge, stream: false }, ctx, "调度", {
-              system:
-                "按聊天氛围选一位可能想接话的成员，闲聊、玩笑、附和都可以。只返回从1开始的序号，自然停下则返回0。",
+              system: allowAllJudge
+                ? "你是群聊发言调度。看本轮用户的话判断该怎么回：\n1. 如果用户在明确向全员征集各自看法、起名、投票或点子（如“大家怎么看”“你们说叫什么好”“各位有什么建议”），不是泛指普通人也不是单纯吐槽感慨，请回复 ALL（或 ALL:序号 指定谁先说）。\n2. 否则选一位最自然会先接话的人，只回候选序号（从 1 开始）。\n3. 如果完全不需要回复，回 0。\n只输出 ALL、ALL:序号、序号 或 0，不要解释。"
+                : "你是群聊发言调度。看本轮用户的话和已有回复，选一位最自然会接着说的人，只回对应的候选序号（从 1 开始）；如果话已经接住、大家没必要继续排队重复，就回 0。",
               history: [
                 {
                   role: "user",
                   content: JSON.stringify({
-                    候选: candidates.map((x) => x.c.name),
+                    候选: candidates.map((x, i) => ({
+                      序号: i + 1,
+                      名字: x.c.name,
+                      简介: x.c.bio || undefined,
+                    })),
                     本轮用户: trigger?.text.slice(-1000),
                     引用: ref && [ref.name, ref.text.slice(-300)],
-                    上一位: !independent && last ? [last.name, last.text.slice(-1000)] : undefined,
+                    本轮已回应: round.spoken.length
+                      ? previous.filter((x) => x.round === round.id).map((x) => [x.name, x.text.slice(-350)])
+                      : [],
                   }),
                 },
               ],
             })
             check()
-            const n = Number(answer.trim())
-            if (candidates[n - 1]) {
+            const trimmed = answer.trim()
+            const allHit = allowAllJudge ? trimmed.match(/^ALL(?:\s*[:：]\s*(\d+))?$/i) : null
+            const n = Number(trimmed)
+            if (allHit) {
+              judged = true
+              const k = allHit[1] ? Number(allHit[1]) : 0
+              if (k && candidates[k - 1]) pick = candidates[k - 1]
+              enableAllMode(pick.c.id)
+              join = true
+            } else if (candidates[n - 1]) {
               judged = true
               pick = candidates[n - 1]
               join = true
             } else if (
-              answer.trim() === "0" &&
-              !quoted &&
-              !requested &&
+              trimmed === "0" &&
+              (!first || (!quoted && !requested)) &&
               (!first || (room.kind === "group" && candidates.every((x) => x.c.silent)))
             ) {
               trace("调度模型选择停下")
@@ -496,10 +589,14 @@ export class Scheduler {
         fresh()
         const c = pick.c
         if (!join) {
-          const chance =
+          let chance =
             c.add || c.debate || pick.relevance > 0
               ? ((s.mode === "高自主" ? 0.9 : s.mode === "经济" ? 0 : 0.5) * (c.active + c.interrupt)) / 150
               : 0
+          if (daily && s.mode !== "经济")
+            chance =
+              (chance + Math.min(0.55, pick.relevance / 120)) /
+              (1 + Math.max(0, round.spoken.length - 1) * (s.mode === "高自主" ? 0.25 : 0.85))
           if (Math.random() >= chance) {
             trace("自然停下", { 候选: c.id })
             break
@@ -507,7 +604,13 @@ export class Scheduler {
         }
         tried.set(c.id, (tried.get(c.id) || 0) + 1)
         const relayToLast = !independent && pick.called && !addressed.includes(c.id)
-        const target = redo ? redo.reply : relayToLast ? last?.id : trigger?.id || last?.id
+        const target = redo
+          ? redo.reply
+          : relayToLast
+            ? last?.id
+            : trigger?.id ||
+              (daily && !action.more ? previous.findLast((x) => !x.author)?.id : undefined) ||
+              last?.id
         trace("选择发言者", {
           候选: candidates.map((x) => x.c.id),
           选择: c.id,
@@ -534,7 +637,7 @@ export class Scheduler {
             target,
             message: messageId,
             actor: c,
-            addressed: planned || relayToLast || addressed.includes(c.id) || only?.length === 1,
+            addressed: planned || allMode || relayToLast || addressed.includes(c.id) || only?.length === 1,
             onAttempt: (start: number, model?: string, recovering?: boolean, temporary?: boolean) => {
               if (this.live.get(key) !== l) return
               draft.model = model
@@ -593,40 +696,55 @@ export class Scheduler {
           .map((k) => this.db.get("characters", k)?.name || "")
           .filter(Boolean)
         try {
-          const detail = await context(this.db, this.memory, who, m, redo?.id, independent)
-          fresh()
-          if (art)
-            detail.prompt.system +=
-              "\n" +
-              (requested ? "用户已明确要求作画，简短回应并" : "只有确实有必要插图时才") +
-              "在最后单独写 [[DRAW:画面描述]]，只描述可见画面，不放私密信息。这个标记会实际调用绘图服务。"
-          if (s.debug) {
-            const { prompt, ...meta } = detail
-            who.snapshot = meta
-          }
-          const answer = await this.api.call(m, who, "聊天", detail.prompt, (chunk) => {
+          const generate = async () => {
+            const detail = await context(this.db, this.memory, who, m, redo?.id, independent, expanded)
             fresh()
-            buffer += chunk
-            const content = visible(art ? withoutDraw(buffer) : buffer, others)
-            if (content.trim() && l.clock?.kind === "first") {
-              draft.firstMs = Math.max(0, Date.now() - l.clock.at)
-              l.clock = undefined
-              l.who = c.name + " · 正在输入"
-              if (redo) this.change(key)
+            if (art)
+              detail.prompt.system +=
+                "\n" +
+                (requested ? "用户已明确要求作画，简短回应并" : "只有确实有必要插图时才") +
+                "在最后单独写 [[DRAW:画面描述]]，只描述可见画面，不放私密信息。这个标记会实际调用绘图服务。"
+            if (s.debug) {
+              const { prompt, ...meta } = detail
+              who.snapshot = meta
             }
-            if (content && !redo) {
-              draft.text = content
-              narrate(content)
-              l.current = draft
-              this.db.write(draft)
-              this.change(key)
-            }
-          })
-          fresh()
+            const answer = await this.api.call(m, who, "聊天", detail.prompt, (chunk) => {
+              fresh()
+              buffer += chunk
+              const content = visible(art ? withoutDraw(buffer) : buffer, others, c.name)
+              if (content.trim() && l.clock?.kind === "first") {
+                draft.firstMs = Math.max(0, Date.now() - l.clock.at)
+                l.clock = undefined
+                l.who = c.name + " · 正在输入"
+                if (redo) this.change(key)
+              }
+              if (content && !redo) {
+                draft.text = content
+                narrate(content)
+                l.current = draft
+                this.db.write(draft)
+                this.change(key)
+              }
+            })
+            fresh()
+            return { answer, folded: detail.folded }
+          }
+          const firstResult = await generate()
+          let answer = firstResult.answer
+          const folded = firstResult.folded
+          if (folded && answer.trim() === lookBack && !l.current) {
+            trace("按需回看先前聊天", { 角色: c.id, 折叠: folded })
+            expanded = true
+            buffer = ""
+            l.who = c.name + " · 正在回看前文"
+            l.clock = undefined
+            this.change(key)
+            answer = (await generate()).answer
+          }
           const idea = art ? answer.match(drawTag)?.[1]?.trim() : ""
           const prompt = art ? idea || (requested ? text.replace(/^\/draw\s*/i, "") : "") : ""
           const final =
-            visible(art ? withoutDraw(answer) : answer, others).trim() || (prompt ? "我来画一张。" : "")
+            visible(art ? withoutDraw(answer) : answer, others, c.name).trim() || (prompt ? "我来画一张。" : "")
           if (final) narrate(final, true)
           if (final) {
             const message = { ...draft, text: final, state: "done" as const }
