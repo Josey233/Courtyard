@@ -1,8 +1,15 @@
+import { autoPrefix, cacheAdapter } from "../cachePolicy"
 import { bearer, vertexBase, forgetVertex } from "./vertex"
 import { classifyLimit, type Limit } from "./limits"
 import { fetch, ProxyAgent } from "undici"
 import type { Provider, Profile, Secret, Prompt } from "../types"
-export type Meter = { input?: number; output?: number; cached?: number; reasoning?: number }
+export type Meter = {
+  input?: number
+  output?: number
+  cached?: number
+  cacheWrite?: number
+  reasoning?: number
+}
 export type Job =
   "聊天" | "调度" | "摘要" | "提取" | "向量" | "测试" | "模型列表" | "质量检测" | "主持" | "生图" | "语音"
 export class RemoteError extends Error {
@@ -14,6 +21,7 @@ export class RemoteError extends Error {
     super(msg)
   }
 }
+export class UnsupportedCache extends RemoteError {}
 export class ReasoningOnly extends RemoteError {}
 function limited(status: number, raw: string, after: string | null = null) {
   const info = classifyLimit(status, raw, after)
@@ -153,6 +161,51 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
       },
     }
   if (a) return { path: "/messages", body: { model, stream, system: t.system, messages, ...args } }
+  // No changes to stories, auxiliary calls, images, custom endpoints or user-specified cache options.
+  const adapter = cacheAdapter(p, model)
+  if (
+    job === "聊天" &&
+    adapter &&
+    t.system &&
+    t.stable != null &&
+    t.stable >= 0 &&
+    t.stable < history.length &&
+    !history.some((l) => l.image) &&
+    !Object.keys(args).some((key) => /cache/i.test(key)) &&
+    m.cachePolicy !== "standard" &&
+    ((adapter === "openai" && autoPrefix(model)) || m.cachePolicy === "marked")
+  ) {
+    const ends = history.flatMap((line, i) =>
+      i < t.stable! && line.role === "user" && line.content ? [i] : [],
+    )
+    const selected = new Set(ends.slice(adapter === "openai" ? -3 : -1))
+    const mark = (text: string) => [
+      { type: r ? "input_text" : "text", text, prompt_cache_breakpoint: { mode: "explicit" } },
+    ]
+    const input = messages.map((line, i) =>
+      selected.has(i) ? { role: line.role, content: mark(history[i].content) } : line,
+    )
+    if (r) {
+      return {
+        path: "/responses",
+        body: {
+          model,
+          stream,
+          store: false,
+          input: [{ role: "developer", content: mark(t.system) }, ...input],
+          prompt_cache_options: { mode: "explicit" },
+          ...args,
+        },
+      }
+    }
+    if (selected.size) {
+      if (stream && cap("usage")) args.stream_options = { include_usage: true }
+      return {
+        path: "/chat/completions",
+        body: { model, stream, messages: [{ role: "system", content: t.system }, ...input], ...args },
+      }
+    }
+  }
   if (r)
     return {
       path: "/responses",
@@ -191,6 +244,12 @@ export function parseEvent(e: any, u: Meter, google = false): string {
       usage.input_tokens_details?.cached_tokens ??
       usage.cache_read_input_tokens ??
       usage.cachedContentTokenCount
+    const written =
+      usage.input_tokens_details?.cache_write_tokens ??
+      usage.prompt_tokens_details?.cache_write_tokens ??
+      usage.prompt_tokens_details?.cache_creation_input_tokens ??
+      usage.cache_creation_input_tokens
+    if (Number.isSafeInteger(written) && written >= 0) u.cacheWrite = written
     if (Number.isSafeInteger(reported) && reported >= 0) u.cached = reported
     if (
       usage.prompt_tokens == null &&
@@ -228,6 +287,16 @@ function decode(s: string) {
   } catch {
     throw new RemoteError("响应格式错误，请检查协议与地址")
   }
+}
+export function marked(body: any) {
+  return (
+    !!body &&
+    !!(
+      (body.prompt_cache_options?.mode === "explicit" &&
+        body.input?.[0]?.content?.[0]?.prompt_cache_breakpoint?.mode === "explicit") ||
+      body.messages?.some((line: any) => line.content?.[0]?.prompt_cache_breakpoint?.mode === "explicit")
+    )
+  )
 }
 export async function send(
   p: Provider,
@@ -294,6 +363,12 @@ export async function send(
           503: "服务不可用",
         }
       const detail = await res.text()
+      if (
+        (status === 400 || status === 422) &&
+        marked(body) &&
+        /prompt_cache_breakpoint|prompt_cache_options|unsupported.{0,30}developer/i.test(detail)
+      )
+        throw new UnsupportedCache("服务不接受缓存标记")
       if ((google || classifyFailures) && (status === 429 || status === 503))
         throw limited(status, detail, res.headers.get("retry-after"))
       if (google && [402, 403].includes(status)) {

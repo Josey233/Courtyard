@@ -1513,6 +1513,19 @@ test("缓存 · 固定对话回放，交替点名、改变记忆和时间", asyn
       assert.match(wire, new RegExp("行程变化" + i + "(?!\\d)"))
       assert.match(wire, new RegExp("第" + i + "次"))
       assert.match(wire, /当前时间/)
+      // Both wire formats must preserve every turn, including changing facts and the clock.
+      const sol = encode(
+        { ...providerDefaults, id: "sol", protocol: "responses", url: "https://api.openai.com/v1" },
+        { ...profile, model: "gpt-6.2-sol" }, c.prompt, "聊天",
+      ).body as any
+      assert.equal(sol.input[0].role, "developer")
+      assert.equal(sol.input[0].content[0].text, c.prompt.system)
+      const lines = sol.input.slice(1).map((line: any) => ({
+        role: line.role, content: typeof line.content === "string" ? line.content : line.content[0].text,
+      }))
+      assert.deepEqual(lines, c.prompt.history)
+      assert.ok(sol.input.slice(1 + (c.prompt.stable ?? 0)).every((line: any) => typeof line.content === "string"))
+      assert.ok(sol.input.slice(1 + (c.prompt.stable ?? 0)).some((line: any) => line.content.includes("当前时间")))
       let k = 0
       while (k < wire.length && wire[k] === last[j][k]) k++
       common[j] += wire.slice(0, k).length
@@ -1947,4 +1960,82 @@ test("角色近况 · 自称只从本人的角色卡读取，不把同伴的称�
   await run("@甲 @乙 今天店里怎么样")
   const moods = db.all("memories").filter((x) => x.kind === "短期情绪")
   assert.deepEqual(moods.map((x) => [x.owner, x.text]), [["c0", "有点开心"]])
+})
+
+test("视觉 · 用户发图存入附件、本轮与紧邻下一轮可见、跨两轮后自动不再重传，显式引用可重新看图", async (t) => {
+  const { sch, db, room, servers } = await setup(t)
+  const vision = normalizeCaps()
+  vision.vision = true
+  sch.media.saveActor("c1", vision)
+  const dataUrl = "data:image/png;base64," + artKey
+
+  // 1. 纯发图（无文字）：附件落库，本轮视觉模型收到 inlineData
+  await sch.run(room.id, { image: dataUrl, only: ["c1"] })
+  const imgMsg = db.history(room.id).find((m) => !m.author)!
+  assert.equal(imgMsg.text, "")
+  assert.equal(imgMsg.attachments?.[0].kind, "image")
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /inlineData.*iVBOR/)
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /\[附图\]/)
+
+  // 2. 紧邻下一轮追问：仍可见该图片
+  await sch.run(room.id, { text: "这个边角是什么", only: ["c1"] })
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /inlineData.*iVBOR/)
+
+  // 3. 再往后聊两轮纯文字：图片自动不再重传，仅保留 [附图] 文字标记
+  await sch.run(room.id, { text: "晚上吃什么", only: ["c1"] })
+  assert.doesNotMatch(JSON.stringify(servers[1].logs.at(-1)!.body), /iVBOR/)
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /\[附图\]/)
+
+  // 4. 显式引用旧含图消息：重新附带图片本体
+  await sch.run(room.id, { text: "再看看这张图", reply: imgMsg.id, only: ["c1"] })
+  assert.match(JSON.stringify(servers[1].logs.at(-1)!.body), /inlineData.*iVBOR/)
+})
+
+test("官方 Responses · 拒绝标记后走原格式，每次请求计入预算且只发一条消息", async (t) => {
+  const { db, room, run } = await setup(t)
+  const prev = getGlobalDispatcher(),
+    agent = new MockAgent()
+  agent.disableNetConnect()
+  setGlobalDispatcher(agent)
+  t.after(async () => {
+    setGlobalDispatcher(prev)
+    await agent.close()
+  })
+  db.put("providers", {
+    ...db.get("providers", "p0")!,
+    protocol: "responses",
+    url: "https://api.openai.com/v1",
+  })
+  db.put("profiles", { ...db.get("profiles", "m0")!, model: "gpt-6.2-sol", stream: false })
+  const server = agent.get("https://api.openai.com")
+  const calls: any[] = []
+  for (const i of [0, 1, 2]) {
+    server.intercept({ path: "/v1/responses", method: "POST" }).reply<object>((options) => {
+      calls.push(JSON.parse(String(options.body)))
+      return i === 0
+        ? { statusCode: 400, data: { error: { message: "unsupported prompt_cache_breakpoint" } } }
+        : {
+            statusCode: 200,
+            data: {
+              output_text: "收到",
+              usage: {
+                input_tokens: 2550,
+                input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 300 },
+                output_tokens: 3,
+              },
+            },
+          }
+    })
+  }
+  const result = await run("第一条", ["c0"])
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.requests, 2)
+  assert.equal(db.history(room.id).length, 2)
+  assert.equal((await run("第二条", ["c0"])).requests, 1)
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0].input[0].role, "developer")
+  assert.equal(calls[0].input[0].content[0].text, calls[1].instructions)
+  assert.deepEqual(calls[0].input.slice(1), calls[1].input)
+  assert.match(calls[2].instructions, /PERSONA-0/)
+  assert.equal(db.usages().filter((x) => x.cacheWrite === 300 && x.cached === 1024).length, 2)
 })

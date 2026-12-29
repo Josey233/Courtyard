@@ -40,11 +40,19 @@ import {
   type Item,
   Frame,
 } from "./kit"
-import { cacheStats, modelGroups, modelKey, usageSince } from "../cacheUsage"
+import { cacheDetails, cacheNote, cacheStats, modelGroups, modelKey, usageSince } from "../cacheUsage"
 import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
-function Basics({ v, set, showAvatar = true }: { v: Settings; set: (s: Settings) => void; showAvatar?: boolean }) {
+function Basics({
+  v,
+  set,
+  showAvatar = true,
+}: {
+  v: Settings
+  set: (s: Settings) => void
+  showAvatar?: boolean
+}) {
   const { f, patch } = form(v, set)
   return (
     <>
@@ -633,6 +641,7 @@ function CacheReport({
   choose: (key: string) => void
   selected: string
 }) {
+  const d = cacheDetails(rows)
   const c = cacheStats(rows.filter((u) => u.task === "聊天"))
   const groups = modelGroups(rows).filter((x) => x.stats.total)
   const fmt = (n: number) => (c.reported ? n.toLocaleString() : "—")
@@ -666,6 +675,34 @@ function CacheReport({
           <small>未上报 {c.unknown} 次</small>
         </div>
       </div>
+      {c.total > 0 && (
+        <details className="cacheExtra" open={!!selected}>
+          <summary>
+            写入与费用{d.count > 0 ? " · 已写入 " + d.writes.toLocaleString() + " tokens" : ""}
+          </summary>
+          <p>
+            {d.count ? "共 " + d.count + " 次上报写入量。" : "没有写入量报告。"}
+            {d.priced
+              ? "按有单价的 " +
+                d.priced +
+                " 次读写估算，抵扣前" +
+                (d.saved >= 0 ? "节省 " : "多花 ") +
+                Math.abs(d.saved).toFixed(6) +
+                "。"
+              : "暂无可核算的读写费用。可在模型里填写单价。"}
+          </p>
+          {d.relative && (
+            <p>
+              OpenAI 官方默认费率下，输入费估计{d.relative}（含写入差价，按 {d.samples}{" "}
+              次完整上报计算，不含输出和赠金）。
+            </p>
+          )}
+          {selected && d.latest && <p>最近一条有诊断的聊天 · {cacheNote(d.latest)}</p>}
+          <p>
+            相同开头按本次启动后同一角色、同一聊天室和模型的上次成功请求估算。只有服务商能确认实际命中，写入和读取分开统计。
+          </p>
+        </details>
+      )}
       {c.unknown > 0 && (
         <p className="cacheNote">
           {c.reported

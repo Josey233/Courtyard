@@ -1,3 +1,4 @@
+import { autoPrefix, cacheAdapter } from "../cachePolicy"
 import { useState } from "react"
 import { CapButton } from "./mediaUI"
 import { PortraitSelector } from "./art"
@@ -70,6 +71,16 @@ function controls(m: Profile, f: ReturnType<typeof form>["f"]) {
 function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) {
   const { f, patch } = form(v, set)
   const p = ui.data.providers.find((x) => x.id === v.provider)
+  const adapter = p && cacheAdapter(p, v.model || "")
+  const automatic = adapter === "openai" && autoPrefix(v.model)
+  const customCache = v.caps?.includes("extra") && /"[^"]*cache[^"]*"\s*:/i.test(v.extra || "")
+  const policy = automatic
+    ? v.cachePolicy === "standard"
+      ? "standard"
+      : "auto"
+    : v.cachePolicy === "marked"
+      ? "marked"
+      : "auto"
   const caps = Object.entries(parameters).filter(
     ([k]) => !["usage", "newMax"].includes(k) || ["chat", "compatible"].includes(p?.protocol || ""),
   )
@@ -100,6 +111,35 @@ function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) 
         </p>
         <ToggleList items={caps} values={v.caps} set={(x) => patch("caps", x)} />
         {controls(v, f)}
+        <label className="full">
+          <span>聊天缓存</span>
+          <select
+            aria-label="聊天缓存"
+            disabled={!adapter || customCache}
+            value={adapter && !customCache ? policy : "auto"}
+            onChange={(e) => patch("cachePolicy", e.target.value)}
+          >
+            <option value="auto">
+              {customCache ? "使用自定义缓存参数" : automatic ? "自动 · 标记固定前缀" : "自动 · 由服务端决定"}
+            </option>
+            {automatic ? (
+              <option value="standard">沿用原请求格式</option>
+            ) : (
+              adapter && <option value="marked">标记固定前缀（可能另收写入费）</option>
+            )}
+          </select>
+        </label>
+        <small className="full">
+          {customCache
+            ? "额外参数里已有缓存配置，庭院不会重复添加标记。"
+            : !p || !v.model?.trim()
+              ? "选择连接并填写模型 ID 后会显示可用的缓存方式。"
+              : !adapter
+                ? "这个接口和模型组合暂未适配手动标记。是否命中可在「用量」里查看。"
+                : automatic
+                  ? "自动模式只标记角色设定和已结束的对话。选原格式后仍可能命中服务端缓存。"
+                  : "零散聊天用自动即可。连续长聊时可以尝试标记固定前缀。"}
+        </small>
       </Fold>
       <Fold name="模型价格与免费额度">
         {f("priced", "覆盖连接价格（含免费）", "bool")}
@@ -108,7 +148,19 @@ function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) 
           <>
             {f("priceIn", "输入 / 百万 tokens", "number")}
             {f("priceOut", "输出 / 百万 tokens", "number")}
-            {f("priceCache", "缓存读取 / 百万", "text", "默认同输入")}
+            {f(
+              "priceCache",
+              "缓存读取 / 百万",
+              "text",
+              automatic && !/cache/i.test(v.extra || "") ? "默认输入价 × 0.05" : "默认同输入",
+            )}
+            {f(
+              "priceWrite",
+              "缓存写入 / 百万",
+              "text",
+              automatic && !/cache/i.test(v.extra || "") ? "默认输入价 × 1.25" : "默认同输入",
+            )}
+            <small className="full">填写写入的完整单价，含基础输入费。只对新请求生效。</small>
           </>
         )}
       </Fold>
@@ -529,6 +581,7 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
     )
       return
     const key = await call("save", { kind, value })
+    if (kind === "profiles" && value.id) ui.profileSaved(value)
     close()
     if (kind === "rooms") {
       ui.select(key)

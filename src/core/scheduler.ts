@@ -23,6 +23,7 @@ import {
 } from "./story"
 type Action = {
   text?: string
+  image?: string
   reply?: string
   only?: string[]
   limit?: number
@@ -251,6 +252,8 @@ export class Scheduler {
     const ctx: Context = { room, round, signal, deadline: round.start + durationMs }
     try {
       let text = action.text?.trim() || ""
+      const userImage = action.image ? this.media.storeAsset(action.image, "image") : ""
+      const attachments = userImage ? [{ kind: "image", path: userImage }] : undefined
       if (mode && (!text || !Number.isFinite(costCap) || costCap <= 0 || room.kind !== "group"))
         throw Error("讨论需要群聊、主题和正数费用上限")
       if (room.kind === "group" && !room.story && !room.paused && opensStory(text))
@@ -268,21 +271,23 @@ export class Scheduler {
         .filter((x) => x.state === "done" && !x.excluded && inStory(room, x))
         .slice(-12)
       let last = previous.at(-1)
-      const trigger: Message | undefined = text
-        ? {
-            hosted: !!room.story?.gm && !ending && !mode && requestCap > 1,
-            story: room.story?.id,
-            id: id(),
-            room: key,
-            round: round.id,
-            author: "",
-            name: "我",
-            text,
-            time: Date.now(),
-            reply: action.reply,
-            state: "done",
-          }
-        : undefined
+      const trigger: Message | undefined =
+        text || attachments
+          ? {
+              hosted: !!room.story?.gm && !ending && !mode && requestCap > 1,
+              story: room.story?.id,
+              id: id(),
+              room: key,
+              round: round.id,
+              author: "",
+              name: "我",
+              text,
+              time: Date.now(),
+              reply: action.reply,
+              ...(attachments ? { attachments } : {}),
+              state: "done",
+            }
+          : undefined
       if (trigger) {
         recordStory(this.db, room, trigger)
         this.db.transaction(() => {
@@ -295,7 +300,7 @@ export class Scheduler {
           return round
         }
       }
-      if (!text) text = last?.text || ""
+      if (!text && !attachments) text = last?.text || ""
       const quoted = action.reply ? this.db.message(action.reply)?.author : ""
       room.updated = Date.now()
       this.db.put("rooms", room)
@@ -550,7 +555,7 @@ export class Scheduler {
                       名字: x.c.name,
                       简介: x.c.bio || undefined,
                     })),
-                    本轮用户: trigger?.text.slice(-1000),
+                    本轮用户: trigger ? (trigger.text || "[用户发送了一张图片]").slice(-1000) : undefined,
                     引用: ref && [ref.name, ref.text.slice(-300)],
                     本轮已回应: round.spoken.length
                       ? previous.filter((x) => x.round === round.id).map((x) => [x.name, x.text.slice(-350)])
@@ -699,11 +704,13 @@ export class Scheduler {
           const generate = async () => {
             const detail = await context(this.db, this.memory, who, m, redo?.id, independent, expanded)
             fresh()
-            if (art)
+            if (art) {
+              delete detail.prompt.stable
               detail.prompt.system +=
                 "\n" +
                 (requested ? "用户已明确要求作画，简短回应并" : "只有确实有必要插图时才") +
                 "在最后单独写 [[DRAW:画面描述]]，只描述可见画面，不放私密信息。这个标记会实际调用绘图服务。"
+            }
             if (s.debug) {
               const { prompt, ...meta } = detail
               who.snapshot = meta

@@ -1,7 +1,18 @@
 import { setTimeout as delay } from "node:timers/promises"
 import type { Character, Profile, Prompt, Provider, Room, Round, Secret, Usage } from "../types"
 import { id, Store, tokens } from "./db"
-import { encode, send, RemoteError, ReasoningOnly, type Job, type Meter } from "./protocol"
+import { CacheProbe } from "./cacheProbe"
+import { autoPrefix, cacheAdapter } from "../cachePolicy"
+import {
+  encode,
+  send,
+  marked,
+  UnsupportedCache,
+  RemoteError,
+  ReasoningOnly,
+  type Job,
+  type Meter,
+} from "./protocol"
 import { Diagnostics } from "./diagnostics"
 import { retryDelay } from "./limits"
 export type Context = {
@@ -33,7 +44,7 @@ function midnight(month = false) {
   return d.getTime()
 }
 const sum = (rows: Usage[]) => rows.reduce((v, x) => v + x.cost, 0)
-function price(p: Provider, m: Profile, u: Meter, used: Usage[]) {
+export function price(p: Provider, m: Profile, u: Meter, used: Usage[]) {
   const input = u.input || 0,
     output = u.output || 0,
     cached = Math.min(input, u.cached || 0)
@@ -44,17 +55,48 @@ function price(p: Provider, m: Profile, u: Meter, used: Usage[]) {
     0,
     m.freeTokens - same.filter((x) => x.model === m.model).reduce((v, x) => v + x.input + x.output, 0),
   )
+  const write = Math.min(input - cached, u.cacheWrite ?? 0)
+  const auto = cacheAdapter(p, m.model) === "openai" && autoPrefix(m.model) && !/cache/i.test(m.extra || "")
+  const readPrice = String(m.priceCache ?? "").trim()
+    ? Number(m.priceCache)
+    : auto
+      ? inRate * 0.05
+      : undefined
+  const writePrice = String(m.priceWrite ?? "").trim()
+    ? Number(m.priceWrite)
+    : auto
+      ? inRate * 1.25
+      : undefined
+  const saving = (cached * (inRate - (readPrice ?? inRate)) - write * ((writePrice ?? inRate) - inRate)) / 1e6
   const raw =
-    ((input - cached) * inRate +
-      cached * (m.priceCache === "" ? inRate : Number(m.priceCache)) +
+    ((input - cached - write) * inRate +
+      cached * (readPrice ?? inRate) +
+      write * (writePrice ?? inRate) +
       output * outRate) /
     1e6
+  // Signed, before gifts and credits. Never invent a discount when rates are missing.
+  const comparable =
+    (cached > 0 || write > 0) &&
+    inRate > 0 &&
+    (!cached || readPrice != null) &&
+    (!write || writePrice != null) &&
+    u.cached != null &&
+    (!cacheAdapter(p, m.model) ||
+      u.cacheWrite != null ||
+      (cacheAdapter(p, m.model) === "qwen" && m.cachePolicy !== "marked"))
   const gross = raw * Math.max(0, 1 - free / Math.max(1, input + output))
   const credit = Math.max(0, p.credit - same.reduce((v, x) => v + ((x as any).gross ?? x.cost), 0))
-  return { gross, cost: Math.max(0, gross - credit), unknown: !m.priced && !inRate && !outRate }
+  return {
+    ...(comparable ? { cacheSaving: saving } : {}),
+    gross,
+    cost: Math.max(0, gross - credit),
+    unknown: !m.priced && !inRate && !outRate,
+  }
 }
 export class Gateway {
   readonly debug = new Diagnostics()
+  private prefixes = new CacheProbe()
+  private unsupported = new Set<string>()
   async diagnosticEvents(key: string) {
     const rows = this.debug.get(key)?.events
     if (!rows || !this.db.settings.debug) return []
@@ -119,7 +161,23 @@ export class Gateway {
     if (temporary && input + output > m.context) throw Error("备用模型上下文不足，请选择更大上下文的模型")
     const estimate = charge
       ? { gross: Number(charge.price), cost: Number(charge.price), unknown: charge.price === "" }
-      : price(p, m, { input, output }, all)
+      : price(
+          p,
+          m,
+          {
+            input,
+            output,
+            cacheWrite:
+              (m.priceWrite && Number(m.priceWrite) > (m.priced ? m.priceIn : p.priceIn)) ||
+              (cacheAdapter(p, m.model) === "openai" &&
+                autoPrefix(m.model) &&
+                !m.priceWrite &&
+                !/cache/i.test(m.extra || ""))
+                ? input
+                : 0,
+          },
+          all,
+        )
     if (job === "模型列表") estimate.unknown = false
     const limit = (max: number, rows: Usage[], label: string) => {
       if (!max || job === "模型列表") return
@@ -210,6 +268,8 @@ export class Gateway {
             priced: false,
             freeTokens: 0,
             priceCache: "",
+            priceWrite: "",
+            cachePolicy: "auto",
             priceIn: 0,
             priceOut: 0,
           }
@@ -252,10 +312,13 @@ export class Gateway {
         )
           throw Error("连接配置已变更，请重试")
         c.validate?.()
-        const row = this.reserve(m, p, c, job, t, undefined, temporary),
+        const policyKey = JSON.stringify([p.id, p.revision, m.model, m.cachePolicy])
+        const request = this.unsupported.has(policyKey) ? { ...t, stable: undefined } : t
+        const row = this.reserve(m, p, c, job, request, undefined, temporary),
           meter: Meter = {},
           timeout = AbortSignal.timeout(Math.max(1, p.timeout * 1000))
         const signal = AbortSignal.any([c.signal, timeout])
+        let finishProbe: (() => void) | undefined
         let finishTrace: (() => void) | undefined
         let text = ""
         try {
@@ -264,7 +327,7 @@ export class Gateway {
             p,
             m,
             secret,
-            t,
+            request,
             job,
             signal,
             (s) => {
@@ -276,6 +339,8 @@ export class Gateway {
             !!target,
             (body) => {
               c.validate?.()
+              finishProbe = this.prefixes.observe(p, request, row, marked(body))
+              if (request !== t) row.cacheMode = "兼容回退"
               if (c.room && this.db.settings.debug)
                 finishTrace = this.debug.begin(c, row, body, p.protocol, secret)
             },
@@ -286,6 +351,21 @@ export class Gateway {
         } catch (e) {
           const reason = c.signal.aborted ? "已取消" : timeout.aborted ? "请求超时" : (e as Error).message
           row.status = reason
+          if (
+            e instanceof UnsupportedCache &&
+            !text &&
+            !signal.aborted &&
+            request.stable != null &&
+            !temporary &&
+            !recovering &&
+            !this.unsupported.has(policyKey)
+          ) {
+            this.unsupported.add(policyKey)
+            notice = "接口不支持缓存标记，正在切回原格式"
+            waitMs = 1
+            row.status = "接口拒绝缓存标记，改用原格式"
+            continue
+          }
           if (job === "质量检测" || job === "主持") throw Error(reason)
           if (temporary) throw Error("备用模型 " + m.model + " 回复失败 · " + reason)
           if (recovering) throw Error("补答失败 · " + reason)
@@ -371,13 +451,24 @@ export class Gateway {
           row.reasoning = meter.reasoning || 0
           row.cacheReported = meter.cached != null && meter.input != null && meter.cached <= meter.input
           row.cached = row.cacheReported ? meter.cached! : 0
+          if (meter.cacheWrite != null && meter.input != null && meter.cacheWrite + row.cached <= meter.input)
+            row.cacheWrite = meter.cacheWrite
+          if (
+            row.cacheMode === "固定前缀" &&
+            cacheAdapter(p, m.model) === "openai" &&
+            autoPrefix(m.model) &&
+            row.cacheReported &&
+            row.cacheWrite != null
+          )
+            row.cacheEquivalent = row.cached * 0.95 - row.cacheWrite * 0.25
+          finishProbe?.()
           if (job !== "模型列表")
             Object.assign(
               row,
               price(
                 p,
                 m,
-                row,
+                { ...row, cached: row.cacheReported ? row.cached : undefined },
                 this.db.usages().filter((x) => x.id !== row.id && x.time <= row.time),
               ),
             )

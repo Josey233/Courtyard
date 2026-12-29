@@ -779,3 +779,41 @@ select:focus {
   background: var(--accent);
   color: var(--green);
 }
+.pendingImage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--muted);
+  font-size: 12px;
+}
+.pendingImage img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex: none;
+}
+.pendingImage i {
+  flex: 1;
+}
+.bar label.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.bar label.iconBtn:hover {
+  background: var(--accent);
+  color: var(--ink);
+}
+.bar label.iconBtn svg {
+  width: 18px;
+  height: 18px;
+}

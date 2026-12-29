@@ -3,7 +3,7 @@ import { BookOpen, X, BookmarkPlus, ReceiptText, Trash2 } from "lucide-react"
 import { Modal, call, toast, date, type UI } from "./kit"
 import type { Message, Usage, Room } from "../types"
 
-import { cacheStats } from "../cacheUsage"
+import { cacheNote, cacheStats } from "../cacheUsage"
 export function Guide() {
   const [open, set] = useState(false)
   return (
@@ -136,6 +136,7 @@ export function Receipt({ message, close }: { message: Message; close: () => voi
                   {cacheStats([x]).reported
                     ? "缓存读取 " + x.cached.toLocaleString() + " tokens · " + cacheStats([x]).rate
                     : "未上报缓存用量"}
+                  {cacheNote(x) && <small>{cacheNote(x)}</small>}
                 </small>
               )}
             </section>

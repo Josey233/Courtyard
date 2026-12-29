@@ -225,11 +225,17 @@ export async function context(
   const room = budget - tokens(base + live + anchor) - 110
   if (room < 100) throw Error("人格或输出预留超过上下文空间，请调整预算")
   const visual = db.meta("mediaActors")?.[c.id]?.vision && room > 1400
+  const currentRound = rows.at(-1)?.round
+  const prevRound = rows.findLast((x) => x.round !== currentRound)?.round
+  // Only carry the latest image from the current or immediately preceding round
+  // so old pictures stop inflating token cost and breaking prefix cache.
   const latestImage = visual
-    ? rows
-        .slice(-12)
-        .reverse()
-        .find((x) => x.author !== c.id && x.attachments?.some((a) => a.kind === "image"))
+    ? rows.findLast(
+        (x) =>
+          x.author !== c.id &&
+          (x.round === currentRound || (!!prevRound && x.round === prevRound)) &&
+          x.attachments?.some((a) => a.kind === "image"),
+      )
     : undefined
   const quotedImage = visual && latestQuote()
   function latestQuote() {
@@ -330,7 +336,10 @@ export async function context(
           }
         : {}),
       role: x.author === c.id ? "assistant" : "user",
-      content: label(x) + x.text + quote + (x.attachments?.some((a) => a.kind === "image") ? " [附图]" : ""),
+      content:
+        label(x) +
+        (x.text ? x.text + quote : quote) +
+        (x.attachments?.some((a) => a.kind === "image") ? (x.text || quote ? " [附图]" : "[附图]") : ""),
     }
   }
   function take(x: Message | undefined | string, max: number) {
@@ -538,6 +547,7 @@ export async function context(
   // Ensure transcripts start with a user turn for APIs like Anthropic Messages and Gemini.
   if (history[0]?.role === "assistant") {
     history.unshift({ role: "user", content: "（以下是此前的聊天记录）" })
+    insertAt++
   }
   // Other members also travel as 'user' on most APIs. Keep chronological
   // order, but end on the actual addressee rather than an accidental handoff.
@@ -546,7 +556,8 @@ export async function context(
     duplicateNames.has(c.name)
       ? base + `\n（群内有重名成员，你是 ${displayName(c.id, c.name)}。）`
       : base
-  const prompt = { system, history }
+  // Only describe the boundary. Selection, turn metadata, and the messages themselves stay intact.
+  const prompt = { system, history, ...(casual ? {stable: Math.min(insertAt,history.length-1)} : {}) }
   return {
     prompt,
     base: system,

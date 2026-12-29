@@ -85,6 +85,12 @@ function App() {
   const Page = pages[page as keyof typeof pages]
   const ui: UI = {
     data,
+    // The notification refresh is batched. Reopening an edited profile immediately must
+    // not rehydrate the stale selection while the confirmed save is in flight to the UI.
+    profileSaved: (profile) => set((old) => old && ({
+      ...old,
+      profiles: old.profiles.map((x) => x.id === profile.id ? profile : x),
+    })),
     rev,
     room,
     select,

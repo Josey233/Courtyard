@@ -46,6 +46,8 @@ export const profileDefaults = {
   priceIn: 0,
   priceOut: 0,
   priceCache: "",
+  priceWrite: "",
+  cachePolicy: "auto",
   confirm: false,
   priced: false,
   freeTokens: 0,
@@ -217,6 +219,12 @@ export type Usage = {
   output: number
   cached: number
   cacheReported?: boolean
+  cacheWrite?: number
+  cacheSaving?: number
+  cacheEquivalent?: number
+  cacheHint?: string
+  cacheMode?: string
+  cachePrefix?: number
   reasoning: number
   cost: number
   estimated: boolean
@@ -241,7 +249,7 @@ export type Round = {
   errors: string[]
 }
 export type Line = { image?: string; role: "assistant" | "user"; content: string }
-export type Prompt = { system: string; history: Line[] }
+export type Prompt = { system: string; history: Line[]; stable?: number }
 export type Records = {
   providers: Provider
   profiles: Profile

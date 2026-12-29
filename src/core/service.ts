@@ -41,7 +41,7 @@ function validate(m: Profile) {
   if (m.temperature !== "") checkNumber(Number(m.temperature), 0, 5)
   if (m.topP !== "") checkNumber(Number(m.topP), 0, 1)
   if (m.extra) jsonMap(m.extra)
-  for (const cost of [m.priceIn, m.priceOut, m.freeTokens, Number(m.priceCache)]) checkNumber(cost)
+  for (const cost of [m.priceIn, m.priceOut, m.freeTokens, Number(m.priceCache), Number(m.priceWrite ?? "")]) checkNumber(cost)
 }
 export class Service {
   quality: QualityCenter

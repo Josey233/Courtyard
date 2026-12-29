@@ -31,8 +31,9 @@ import {
   Settings2,
   MessageCirclePlus,
   Camera,
+  ImagePlus,
 } from "lucide-react"
-import { Avatar, cropAvatar, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
+import { Avatar, cropAvatar, prepareChatImage, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
 import type { Room, Retained, Memory, Character, Message, Round, WaitClock } from "../types"
 import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
@@ -832,6 +833,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     editing(undefined)
     quote(undefined)
     suggest(undefined)
+    setPendingImage("")
   }, [r.story?.id])
   const chars = r.members.map((k) => ui.data.characters.find((c) => c.id === k)!).filter(Boolean)
   const running = ui.data.running[r.id]
@@ -840,6 +842,15 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   const unmutedActive = active.filter((c) => !r.muted.includes(c.id))
   const [mention, suggest] = useState<{ start: number; end: number; query: string; index: number }>()
   const [myAvatar, showMyAvatar] = useState(false)
+  const [pendingImage, setPendingImage] = useState("")
+  async function attachImageFile(file?: File) {
+    if (!file) return
+    try {
+      setPendingImage(await prepareChatImage(file))
+    } catch (err) {
+      toast((err as Error).message)
+    }
+  }
   const mentionList = useRef<HTMLDivElement>(null)
   function lookup(el: HTMLTextAreaElement) {
     const end = el.selectionStart
@@ -1020,7 +1031,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
   }
   async function submitOnce() {
     suggest(undefined)
-    if (!input.trim()) return
+    if (!input.trim() && (edit || !pendingImage)) return
     if (edit) await call("edit", { key: edit.id, text: input })
     else {
       if (discussion && cost <= 0) {
@@ -1028,8 +1039,19 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
         toast("请为讨论设置费用上限")
         return
       }
-      await send({ text: input, reply: reply?.id, only, limit: quota, discussion, seconds, requests, cost })
+      await send({
+        text: input,
+        ...(pendingImage ? { image: pendingImage } : {}),
+        reply: reply?.id,
+        only,
+        limit: quota,
+        discussion,
+        seconds,
+        requests,
+        cost,
+      })
       mode("")
+      setPendingImage("")
     }
     if (edit) type(savedDraft.current)
     else updateDraft("")
@@ -1061,6 +1083,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       editing(m)
       type(m.text)
       quote(undefined)
+      setPendingImage("")
       area.current?.focus()
     }
     if (op === "重新生成" && confirm("用此角色当前绑定的模型重新生成？成功后将替换此条回复。"))
@@ -1235,7 +1258,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           {(reply || edit) && (
             <div className="replyBox">
               <Reply />
-              {edit ? "编辑消息" : reply?.name + " · " + reply?.text.slice(0, 64)}
+              {edit ? "编辑消息" : reply?.name + " · " + (reply?.text || "[图片]").slice(0, 64)}
               <i />
               <button
                 onClick={() => {
@@ -1244,6 +1267,16 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                   editing(undefined)
                 }}
               >
+                <X />
+              </button>
+            </div>
+          )}
+          {pendingImage && !edit && (
+            <div className="pendingImage">
+              <img src={pendingImage} alt="待发送图片" />
+              <span>待发送图片 · 已自动缩放至 1024px 内</span>
+              <i />
+              <button type="button" title="移除图片" onClick={() => setPendingImage("")}>
                 <X />
               </button>
             </div>
@@ -1298,6 +1331,18 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             value={input}
             onBlur={() => suggest(undefined)}
             onClick={(e) => lookup(e.currentTarget)}
+            onPaste={(e) => {
+              if (edit) return
+              const items = e.clipboardData?.items
+              if (!items) return
+              for (const item of Array.from(items)) {
+                if (item.type.startsWith("image/")) {
+                  e.preventDefault()
+                  void attachImageFile(item.getAsFile() || undefined)
+                  return
+                }
+              }
+            }}
             onChange={(e) => {
               updateDraft(e.target.value)
               lookup(e.target)
@@ -1366,6 +1411,21 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
                 <UsersRound />
               </button>
             )}
+            {!edit && (
+              <label className="iconBtn" title="发送图片（也可直接 Ctrl+V 粘贴截图）">
+                <ImagePlus />
+                <input
+                  hidden
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ""
+                    void attachImageFile(file)
+                  }}
+                />
+              </label>
+            )}
             <RoomMedia ui={ui} room={r} />
             <button title="本回合设置" onClick={() => menu("本回合设置")}>
               <SlidersHorizontal />
@@ -1382,7 +1442,12 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             ) : (
               <small className="tip">Shift + Enter 换行</small>
             )}
-            <button className="primary send" disabled={!input.trim()} onClick={submit} title="发送 Enter">
+            <button
+              className="primary send"
+              disabled={!input.trim() && (!!edit || !pendingImage)}
+              onClick={submit}
+              title="发送 Enter"
+            >
               <Send />
             </button>
           </div>

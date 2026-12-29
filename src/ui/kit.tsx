@@ -14,6 +14,7 @@ declare global {
 }
 export type UI = {
   data: Snapshot
+  profileSaved: (profile: Snapshot['profiles'][number]) => void
   rev: number
   open: (kind: string, obj?: any) => void
   go: (page: string) => void
@@ -81,6 +82,24 @@ export async function cropAvatar(file: File): Promise<string> {
         256,
       )
     return canvas.toDataURL("image/webp", 0.92)
+  } finally {
+    bitmap.close()
+  }
+}
+export async function prepareChatImage(file: File): Promise<string> {
+  if (file.size > 15e6) throw Error("请选择 15 MB 内的图片")
+  const bitmap = await createImageBitmap(file)
+  try {
+    const maxEdge = 1024
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    const canvas = document.createElement("canvas")
+    canvas.width = width
+    canvas.height = height
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, width, height)
+    const webp = canvas.toDataURL("image/webp", 0.88)
+    return webp.startsWith("data:image/webp;") ? webp : canvas.toDataURL("image/jpeg", 0.88)
   } finally {
     bitmap.close()
   }

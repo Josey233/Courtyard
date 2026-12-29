@@ -72,3 +72,38 @@ export function modelGroups(rows: readonly Usage[]) {
     }))
     .sort((a, b) => b.stats.total - a.stats.total || a.model.localeCompare(b.model))
 }
+
+export function cacheDetails(rows: readonly Usage[]) {
+  const chats = rows.filter((x) => x.task === "聊天" && x.status === "成功" && x.units == null)
+  const written = chats.filter((x) => x.cacheWrite != null)
+  const priced = chats.filter((x) => x.cacheSaving != null)
+  const relative = chats.filter((x) => x.cacheEquivalent != null)
+  const saved = priced.reduce((n, x) => n + x.cacheSaving!, 0)
+  const eq = relative.reduce((n, x) => n + x.cacheEquivalent!, 0)
+  const input = relative.reduce((n, x) => n + x.input, 0)
+  const latest = chats.filter((x) => x.cacheMode).sort((a, b) => b.time - a.time)[0]
+  return {
+    count: written.length,
+    writes: written.reduce((n, x) => n + x.cacheWrite!, 0),
+    priced: priced.length,
+    saved,
+    latest,
+    relative: input
+      ? (eq > 0 ? "少花 " : eq < 0 ? "多花 " : "变化 ") + ((Math.abs(eq) * 100) / input).toFixed(1) + "%"
+      : "",
+    samples: relative.length,
+  }
+}
+export function cacheNote(x: Usage) {
+  return [
+    x.cacheMode,
+    x.cachePrefix != null ? "与上次相同的开头约 " + x.cachePrefix.toLocaleString() + " tokens" : "",
+    x.cacheHint,
+    x.cacheWrite != null ? "写入 " + x.cacheWrite.toLocaleString() + " tokens" : "",
+    x.cacheSaving != null
+      ? (x.cacheSaving >= 0 ? "估计节省 " : "估计多花 ") + Math.abs(x.cacheSaving).toFixed(6)
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+}

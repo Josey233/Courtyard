@@ -736,6 +736,39 @@ async function main() {
       0,
     )
     console.log("Vertex JSON import, encrypted save and project auto-fill OK")
+    await button("添加连接")
+    await label("连接名称").fill("Astra 本地表单测试")
+    await label("协议").selectOption("responses")
+    await label("API Base").fill("https://api.openai.com/v1")
+    await label("默认模型").fill("gpt-6.2-sol")
+    await button("保存")
+    await p.locator("dialog").waitFor({ state: "detached" })
+    const editCache = async () => {
+      await p
+        .locator(".connection")
+        .filter({ hasText: "Astra 本地表单测试" })
+        .locator(".inset")
+        .getByTitle("编辑")
+        .click()
+      await p.locator("dialog summary").filter({ hasText: "模型能力与推理参数" }).click()
+    }
+    await editCache()
+    const cache = p.getByLabel("聊天缓存", { exact: true })
+    assert.ok(await cache.isEnabled())
+    await label("模型 ID").fill("gpt-6.3-astra")
+    assert.ok((await cache.isVisible()) && (await cache.isEnabled()))
+    assert.equal(await cache.inputValue(), "auto")
+    await label("模型 ID").fill("gpt-4.1")
+    assert.ok((await cache.isVisible()) && (await cache.isDisabled()))
+    await label("模型 ID").fill("gpt-6.3-astra")
+    await cache.selectOption("standard")
+    await snap("astra-cache")
+    await button("保存")
+    await p.locator("dialog").waitFor({ state: "detached" })
+    await editCache()
+    assert.equal(await cache.inputValue(), "standard")
+    await p.keyboard.press("Escape")
+    console.log("Astra cache selector and saved choice OK")
   } catch (e) {
     console.error(
       await p
