@@ -1,0 +1,184 @@
+/* Keep native select semantics and top-layer placement, including inside dialogs. */
+:root {
+  --choice-paper: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--soft) 70%, var(--surface)),
+    var(--surface) 77%
+  );
+  --choice-border: color-mix(in srgb, var(--glow) 24%, var(--line));
+  --choice-depth: 0 12px 32px -9px #2114313b, 0 3px 8px #2114310f;
+}
+:root[data-theme="深色"] {
+  --choice-depth: 0 12px 34px -6px #100d2090, 0 2px 6px #100d204d;
+}
+select {
+  cursor: pointer;
+  transition:
+    border-color 0.14s,
+    box-shadow 0.14s;
+}
+select:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+select:enabled:hover {
+  border-color: var(--choice-border);
+}
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    position: relative;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    padding-inline: 12px 36px;
+    overflow: clip;
+    overflow-clip-margin: content-box;
+    /* Paint the chevron outside the clipped text, including long unbroken model IDs. */
+    --slash: transparent 39%, var(--green) 45% 55%, transparent 61%;
+    --angle: 45deg;
+    background:
+      linear-gradient(var(--angle), var(--slash)) right 20px center / 6px 6px
+        no-repeat,
+      linear-gradient(calc(0deg - var(--angle)), var(--slash)) right 14px
+        center / 6px 6px no-repeat,
+      linear-gradient(
+        105deg,
+        var(--soft),
+        color-mix(in srgb, var(--soft) 67%, var(--accent))
+      );
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  select::picker-icon {
+    display: none;
+  }
+  select:open {
+    --angle: -45deg;
+    border-color: var(--glow);
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  select::picker(select) {
+    width: max-content;
+    min-width: anchor-size(width);
+    max-width: min(max(32rem, anchor-size(width)), 96vw);
+  }
+  option::checkmark {
+    order: 1;
+    margin-left: auto;
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 12px;
+    border: solid var(--green);
+    border-width: 0 2px 2px 0;
+    transform: translate(-2px, -1px) rotate(45deg);
+  }
+}
+.modelId {
+  position: relative;
+  anchor-scope: --model-field;
+}
+.modelId label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13px;
+}
+.modelId input {
+  anchor-name: --model-field;
+}
+.modelId:has(button) input:not([hidden]) {
+  padding-right: 43px;
+}
+.modelId > button {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--green);
+}
+.modelId > button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.modelChoices {
+  position: fixed;
+  inset: auto;
+  position-anchor: --model-field;
+  position-area: bottom span-right;
+  position-try-fallbacks: flip-block;
+  width: anchor-size(width);
+}
+select::picker(select),
+.modelChoices {
+  margin: 6px 0;
+  padding: 5px;
+  max-height: min(40vh, 342px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--choice-border);
+  border-radius: 15px;
+  color: var(--text);
+  background: var(--choice-paper);
+  box-shadow: var(--choice-depth);
+  font:
+    14px/1.55 "Segoe UI Variable Text",
+    "Microsoft YaHei UI",
+    sans-serif;
+  scrollbar-color: var(--choice-border) transparent;
+}
+select option,
+.modelChoices > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 10px;
+  min-height: 37px;
+  padding: 8px 11px;
+  color: var(--text);
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+select option:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+select option:enabled:hover,
+.modelChoices > div:hover {
+  background: var(--hover);
+}
+select option:checked,
+.modelChoices > div[aria-selected="true"] {
+  color: var(--green);
+  background: linear-gradient(
+    105deg,
+    var(--accent),
+    color-mix(in srgb, var(--accent) 66%, var(--soft))
+  );
+  font-weight: 600;
+}
+select option:focus-visible {
+  outline: 1px solid var(--glow);
+  outline-offset: -2px;
+}
+.modelChoices svg {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  flex: none;
+  color: var(--green);
+}
+.roomMenu,
+.mentionList {
+  background: var(--choice-paper);
+  border-color: var(--choice-border);
+  box-shadow: var(--choice-depth);
+}

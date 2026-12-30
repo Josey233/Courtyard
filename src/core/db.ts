@@ -52,7 +52,13 @@ export class Store {
   }
   db: DatabaseSync
   settings: Settings
-  constructor(public dir: string) {
+  constructor(public dir: string, snapshot?: DatabaseSync) {
+    // A snapshot must not run startup migrations or mark jobs interrupted.
+    if (snapshot) {
+      this.db = snapshot
+      this.settings = { ...defaults, ...this.meta("settings") }
+      return
+    }
     mkdirSync(join(dir, "备份"), { recursive: true })
     const file = join(dir, "courtyard.sqlite"),
       existing = existsSync(file)

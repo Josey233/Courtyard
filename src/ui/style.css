@@ -467,7 +467,9 @@ article.mine,
   flex-direction: row-reverse;
 }
 .body {
-  max-width: min(79%, 850px);
+  /* Leave the same space as the opposite speaker's avatar and gap. */
+  --message-width: calc(100% - 2 * (36px + var(--message-gap, 11px)));
+  max-width: var(--message-width);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -477,6 +479,9 @@ article.mine,
   align-items: flex-end;
 }
 .by {
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   margin-bottom: 6px;
   font-size: 13px;
   gap: 9px;
@@ -504,7 +509,31 @@ time {
   background: var(--surface);
   box-shadow: var(--shade);
   border: 1px solid var(--line);
-  overflow: auto;
+  min-width: 0;
+}
+.bubble:has(table) {
+  width: 100%;
+}
+.bubble table {
+  margin-block: 10px;
+  line-height: 1.6;
+}
+.bubble :is(th, td) {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  padding: 9px 8px;
+}
+.bubble th {
+  text-wrap: balance;
+  font-weight: 600;
+  color: var(--text);
+}
+.bubble table:has(th:nth-child(6)) :is(th, td) {
+  padding-inline: 5px;
 }
 .bubble.folded {
   max-height: 280px;
@@ -539,22 +568,379 @@ pre {
     "Microsoft YaHei UI",
     monospace;
 }
-.bubble pre {
-  position: relative;
-  overflow: auto;
-  background: #1b2927;
-  color: #ebf4ef;
-  border-radius: 10px;
-  padding: 35px 14px 14px;
-  margin: 7px 0;
-  white-space: pre;
+/* Shared with the stationery palettes, including individual room tints. */
+article:has(.bubble table, .richBlock, .webNote details[open], .webNote[open]) .body {
+  width: var(--message-width);
 }
-.bubble pre button {
+article .bubble:has(.richBlock) {
+  width: 100%;
+  overflow: visible;
+  padding: 12px 14px;
+}
+article .bubble:has(.richBlock:only-child) {
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+article .bubble.folded:has(.richBlock) {
+  overflow: hidden;
+}
+.richBlock,
+.webNote {
+  --edge: color-mix(in srgb, var(--glow) 18%, var(--surface));
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  box-shadow: var(--shade);
+  overflow: hidden;
+  margin: 13px 0;
+}
+.richBlock:first-child {
+  margin-top: 0;
+}
+.richBlock:last-child {
+  margin-bottom: 0;
+}
+.richTools,
+.webTop,
+.webRefs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.richTools,
+.webTop {
+  padding: 9px 12px 8px 14px;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+  background: linear-gradient(
+    108deg,
+    color-mix(in srgb, var(--accent) 58%, var(--surface)),
+    var(--surface) 92%
+  );
+  border-bottom: 1px solid var(--line);
+  color: var(--green);
+}
+.richMark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.richMark svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.8;
+}
+.richTools b {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  letter-spacing: 0.035em;
+}
+.richTools i {
+  flex: 1;
+}
+.richTools button {
+  color: var(--muted);
+  padding: 6px;
+  gap: 5px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.richTools button:hover {
+  background: var(--hover);
+  color: var(--green);
+}
+.richTools button svg {
+  width: 15px;
+  height: 15px;
+}
+pre.listing {
+  display: flex;
+  margin: 0;
+  padding: 15px 18px;
+  overflow: auto;
+  max-height: 480px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--surface) 59%, var(--soft));
+  font:
+    13.5px/1.85 Consolas,
+    "Microsoft YaHei UI",
+    monospace;
+  tab-size: 2;
+  text-align: left;
+}
+.listing .codeLine {
+  display: block;
+  padding-left: 5ch;
+  position: relative;
+  min-height: 1lh;
+}
+.listing .codeLine::before {
+  content: attr(data-line);
   position: absolute;
-  top: 2px;
-  right: 2px;
+  left: 0;
+  width: 4ch;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.72;
+  user-select: none;
+}
+.listing code {
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+.listing .word {
+  color: var(--green);
+  font-weight: 700;
+}
+.listing .literal {
+  color: color-mix(in srgb, #128d95 75%, var(--text));
+}
+.listing .number {
+  color: color-mix(in srgb, #cc527c 72%, var(--text));
+}
+.listing .remark {
+  color: var(--muted);
+  font-style: italic;
+}
+[data-theme="深色"] .listing .literal {
+  color: #82dfd2;
+}
+[data-theme="深色"] .listing .number {
+  color: #ffb4ca;
+}
+.diagram {
+  overflow: auto;
+  padding: 19px;
+  max-height: 440px;
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--glow) 18%, transparent) 0.75px, transparent 1px) 0 0/16px
+      16px,
+    radial-gradient(
+      ellipse at bottom right,
+      color-mix(in srgb, var(--blush) 43%, transparent),
+      transparent 65%
+    ),
+    linear-gradient(120deg, var(--surface), var(--soft));
+}
+.diagram img {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  max-height: 400px;
+  border-radius: 10px;
+}
+.diagram.zoomArt {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  max-height: 72vh;
+}
+.zoomArt img {
+  width: 100%;
+  max-height: 68vh;
+}
+.zoomArt .tree {
+  zoom: 1.33;
+}
+.tree {
+  width: max-content;
+  position: relative;
+  padding: 2px 6px;
+  margin: auto;
+}
+.twig {
+  display: flex;
+  align-items: center;
+  gap: 33px;
+}
+.offshoots {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.limbs {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+}
+.branch0 {
+  --hue: var(--glow);
+}
+.branch1 {
+  --hue: color-mix(in srgb, #eb8cb0 85%, var(--glow));
+}
+.branch2 {
+  --hue: color-mix(in srgb, #59b0b1 76%, var(--glow));
+}
+.branch3 {
+  --hue: var(--gold);
+}
+.limbs path {
+  stroke: color-mix(in srgb, var(--hue) 64%, var(--surface));
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.tree .bud {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  gap: 6px;
+  padding: 7px 13px;
+  font:
+    600 13px/1.5 "Microsoft YaHei UI",
+    sans-serif;
+  color: color-mix(in srgb, var(--hue) 22%, var(--text));
+  white-space: normal;
+  max-width: 13em;
+  background: color-mix(in srgb, var(--hue) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--hue) 34%, var(--surface));
+  border-radius: 11px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 3px 6px color-mix(in srgb, var(--hue) 7%, transparent);
+}
+.tree .bud:hover:not(.leaf) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hue) 18%, transparent);
+}
+.tree .leaf {
+  font-weight: 400;
+  color: var(--text);
+  background: var(--surface);
+  padding: 5px 11px;
+  border-radius: 18px;
+}
+.tree .leaf::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--hue);
+}
+.tree .seed {
+  border: 0;
+  background: linear-gradient(125deg, var(--glow), var(--primary));
+  color: white;
+  padding: 10px 15px;
+  font-size: 14px;
+  border-radius: 15px;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--glow) 24%, transparent);
+}
+.webNote {
+  margin: 9px 0 0;
+  width: 100%;
+  padding: 0 15px 11px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.webNote:has(> details:only-child:not([open])), .webNote.webFail:not([open]) {
+  width: fit-content;
+  padding: 0;
+  border-radius: 13px;
+  box-shadow: none;
+}
+.webNote:has(> details:only-child:not([open])) .webTop {
+  margin: 0;
+  border: none;
+}
+.webNote summary.webTop, .webNote.webFail:not([open]) summary {
+  padding: 7px 11px;
+}
+.webNote summary.webTop {
+  display: flex;
+  margin: 0 -15px 8px;
+}
+.webNote .webTop::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: -2px 2px 0 3px;
+  border-right: 1px solid;
+  border-bottom: 1px solid;
+  transform: rotate(45deg);
+}
+.webNote details[open] .webTop::after {
+  transform: rotate(225deg);
+}
+.webNote details {
+  color: var(--muted);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.webNote summary {
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 0;
+}
+.tree .seed .charm {
+  mix-blend-mode: normal;
+  filter: brightness(1.16);
+}
+.webNote p {
+  margin: 9px 0;
+  color: var(--text);
+  line-height: 1.75;
+}
+.webRefs {
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 5px 0;
+}
+.webRefs button,
+.webRefs strong {
+  flex: none;
+  font-size: 12px;
+  color: var(--green);
+}
+.webRefs button {
+  max-width: min(100%, 22em);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  padding: 5px 10px;
+  border-radius: 15px;
+}
+.webRefs button:hover {
+  background: var(--accent);
+}
+.bubble .ref,
+.webNote .ref {
+  display: inline;
+  color: var(--green);
+  text-decoration: underline;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  padding: 0 2px;
+}
+.webNote.webFail {
+  font-weight: 500;
+  color: var(--warn);
+  padding: 10px 14px;
+  background: var(--sheet);
 }
 .msgActions {
+  max-width: 100%;
   height: 30px;
   opacity: 0;
   transition: opacity 0.16s;
@@ -1005,12 +1391,26 @@ details .grid {
   flex-wrap: wrap;
   gap: 12px;
 }
-.usageFilters select:first-child { flex: 1 1 255px; }
-.usageFilters select:nth-child(2) { width: 120px; }
-.usageFilters label { flex-direction: row; align-items: center; }
-.usagePage .totals { margin: 22px 0; flex-wrap: wrap; }
-.usagePage .totals > div { min-width: 135px; }
-.usagePage .chips { flex-wrap: wrap; }
+.usageFilters select:first-child {
+  flex: 1 1 255px;
+}
+.usageFilters select:nth-child(2) {
+  width: 120px;
+}
+.usageFilters label {
+  flex-direction: row;
+  align-items: center;
+}
+.usagePage .totals {
+  margin: 22px 0;
+  flex-wrap: wrap;
+}
+.usagePage .totals > div {
+  min-width: 135px;
+}
+.usagePage .chips {
+  flex-wrap: wrap;
+}
 .cacheReport {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1021,27 +1421,94 @@ details .grid {
 }
 .cacheMetrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit,minmax(174px,1fr));
+  grid-template-columns: repeat(auto-fit, minmax(174px, 1fr));
   align-items: start;
   gap: 14px;
-  background: linear-gradient(110deg,var(--rail),var(--soft));
+  background: linear-gradient(110deg, var(--rail), var(--soft));
   padding: 18px 22px;
 }
-.cacheMetrics strong { display:block; font-size: 19px; margin: 4px 0; overflow-wrap:anywhere; }
-.cacheMetrics > div:first-child strong,.cacheReport td b {color:var(--green)}
-.cacheReport small { color:var(--muted); font-size:12px; display:block; }
-.cacheReport progress { display:block; width:100%; max-width:145px; height:7px; margin-top:8px; accent-color:var(--primary); }
-.cacheReport progress::-webkit-progress-bar {background:var(--line);border-radius:8px}
-.cacheReport progress::-webkit-progress-value {background:var(--green);border-radius:8px}
-.cacheReport details {padding:0 20px 2px}
-.cacheReport summary {padding:12px 0; font-size:13px; font-weight:600}
-.cacheReport summary::after {content:"›";margin-left:auto; font-size:18px;line-height:1}
-.cacheReport details[open] summary::after {transform:rotate(90deg)}
-.cacheReport .scrollTable {margin:0 0 10px;max-height:325px}
-.cacheReport .scrollTable th {position:sticky;top:0;z-index:1}
-.cacheReport p {font-size:13px;margin:0 0 12px;line-height:1.7}
-.cacheReport .cacheNote {padding:9px 22px;margin:0;color:var(--muted)}
-.cacheReport td,.cacheReport th {padding:8px 10px}
-.cacheReport .cachePick {text-align:left;display:block;padding:4px 8px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
-.cacheReport .cachePick:hover {background:var(--hover)}
-.cacheReport .cachePick b {font-size:13px}
+.cacheMetrics strong {
+  display: block;
+  font-size: 19px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.cacheMetrics > div:first-child strong,
+.cacheReport td b {
+  color: var(--green);
+}
+.cacheReport small {
+  color: var(--muted);
+  font-size: 12px;
+  display: block;
+}
+.cacheReport progress {
+  display: block;
+  width: 100%;
+  max-width: 145px;
+  height: 7px;
+  margin-top: 8px;
+  accent-color: var(--primary);
+}
+.cacheReport progress::-webkit-progress-bar {
+  background: var(--line);
+  border-radius: 8px;
+}
+.cacheReport progress::-webkit-progress-value {
+  background: var(--green);
+  border-radius: 8px;
+}
+.cacheReport details {
+  padding: 0 20px 2px;
+}
+.cacheReport summary {
+  padding: 12px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cacheReport summary::after {
+  content: "›";
+  margin-left: auto;
+  font-size: 18px;
+  line-height: 1;
+}
+.cacheReport details[open] summary::after {
+  transform: rotate(90deg);
+}
+.cacheReport .scrollTable {
+  margin: 0 0 10px;
+  max-height: 325px;
+}
+.cacheReport .scrollTable th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.cacheReport p {
+  font-size: 13px;
+  margin: 0 0 12px;
+  line-height: 1.7;
+}
+.cacheReport .cacheNote {
+  padding: 9px 22px;
+  margin: 0;
+  color: var(--muted);
+}
+.cacheReport td,
+.cacheReport th {
+  padding: 8px 10px;
+}
+.cacheReport .cachePick {
+  text-align: left;
+  display: block;
+  padding: 4px 8px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cacheReport .cachePick:hover {
+  background: var(--hover);
+}
+.cacheReport .cachePick b {
+  font-size: 13px;
+}

@@ -9,6 +9,7 @@ async function main() {
   const dir = resolve(".work/desktop")
   mkdirSync(dir, { recursive: true })
   const test = mkdtempSync(join(dir, "test-"))
+  let privacyBackup = ""
   cpSync(process.env.COURTYARD_PREVIEW === "yes" ? ".work/visual-preview" : "运行", test, {
     recursive: true,
     filter: (src) => !src.endsWith("数据"),
@@ -179,6 +180,19 @@ async function main() {
     for (let i = 0; i < 2; i++) {
       await button("添加连接")
       await label("连接名称").fill("测试连接 " + i)
+      if (!i) {
+        const protocol = label("协议");
+        await protocol.click();
+        assert.ok(
+          await protocol.evaluate(
+            (el) =>
+              el.matches(":open") &&
+              getComputedStyle(el).appearance === "base-select",
+          ),
+        );
+        await p.keyboard.press("Escape")
+        assert.ok(await protocol.isVisible())
+      }
       await label("协议").selectOption(i ? "gemini" : "chat")
       await label("API Base").fill(servers[i].url)
       await label("API Key").fill("fake-ui-secret-" + i)
@@ -188,6 +202,24 @@ async function main() {
     }
     await button("测试并获取模型")
     await wait("已连接 · 2 个模型")
+    await button("添加模型")
+    const modelId = label("模型 ID")
+    await modelId.fill("mock-b")
+    await p.locator(".modelChoices [role=option]").first().waitFor()
+    assert.equal(await p.locator(".modelChoices [role=option]").count(), 1)
+    await modelId.press("ArrowDown")
+    await modelId.press("Enter")
+    assert.equal(await modelId.inputValue(), "mock-b")
+    await modelId.click()
+    await p.locator(".modelChoices [role=option]").first().click()
+    assert.equal(await modelId.inputValue(), "mock-a")
+    await modelId.click()
+    await modelId.press("Escape")
+    assert.ok(await modelId.isVisible())
+    await modelId.fill("custom-model")
+    await modelId.press("Tab")
+    assert.equal(await modelId.inputValue(), "custom-model")
+    await button("取消")
     await button("调用测试")
     await wait("模型调用成功")
     await p.locator(".connection").getByText("••••cret-0", { exact: false }).first().waitFor()
@@ -540,6 +572,7 @@ async function main() {
       await p.locator(".roomRow.selected").filter({ hasText: "第二个群" }).waitFor()
       if (!(await p.locator(".members").isVisible())) await p.getByTitle("成员与设置").click()
       await cmd("settings", { ...(await cmd("state")).value.settings, debug: true })
+      assert.equal(await p.getByTitle("本轮联网查证").count(), 0)
       await input.fill("保留测试原文")
       await input.press("Enter")
       await wait("保留测试原文")
@@ -558,6 +591,52 @@ async function main() {
       await p.keyboard.press("Escape")
       await cmd("settings", { ...(await cmd("state")).value.settings, debug: false })
       console.log("Diagnostics: real request body, masked key and clear OK")
+      const visual = [
+        "|成员|提供的型号|实际型号|核验结果|",
+        "|---|---|---|---|",
+        "|小岚|Example 4.1|Example-" + "Flash".repeat(12) + "|日期后缀有出入，详情请见下文。|",
+        "",
+        "```svg",
+        '<svg viewBox="0 0 200 60"><rect width="200" height="60" rx="12" fill="#367864"/><text x="15" y="38" fill="white">庭院图形</text></svg>',
+        "```",
+        "```mermaid",
+        "mindmap",
+        "  root((周末))",
+        "    散步",
+        "      小河边",
+        "    看书",
+        "```",
+        "```js",
+        "const value = 42",
+        "// " + "ExampleLongToken".repeat(12),
+        "return value",
+        "```",
+        "```svg",
+        '<svg onload="alert(1)"></svg>',
+        "```",
+      ].join("\n")
+      await input.fill(visual)
+      await input.press("Enter")
+      await p.locator(".tree").getByText("小河边").waitFor()
+      const img = p.locator(".diagram img")
+      assert.equal(await img.count(), 1)
+      await img.evaluate((x: any) => x.decode())
+      await p.locator(".richBlock .number").filter({ hasText: "42" }).first().waitFor()
+      const sample = p.locator("article.mine").filter({ hasText: "Example 4.1" }).last()
+      const insets = await sample.evaluate((el) => {
+        const history = el.closest(".history")!.getBoundingClientRect()
+        const bubble = el.querySelector(".bubble")!.getBoundingClientRect()
+        return [bubble.left - history.left, history.right - bubble.right]
+      })
+      assert.ok(Math.abs(insets[0] - insets[1]) < 1, JSON.stringify(insets))
+      assert.ok(await sample.locator(".bubble, th, td, .listing").evaluateAll(
+        (nodes) => nodes.every((node) => node.scrollWidth <= node.clientWidth + 1),
+      ))
+      await snap("rich")
+      await p.locator(".richBlock").filter({ has: img }).first().getByText("源码").click()
+      await p.locator(".richBlock pre").filter({ hasText: "庭院图形" }).waitFor()
+      await p.locator(".bar").getByText("停止", { exact: true }).waitFor({ state: "hidden" })
+      privacyBackup = (await cmd("backup")).value
       await p.locator(".roomRow.selected").click({ button: "right" })
       await p.getByRole("menuitem", { name: "彻底删除" }).click()
       await p.getByLabel("保留聊天记录", { exact: false }).check()
@@ -614,12 +693,36 @@ async function main() {
     console.log("Quality center: 2 synthetic probes and saved report OK")
     await button("设置")
     await p.getByText("日常聊天", { exact: true }).first().click()
+    const autoSearch = p.getByLabel("允许角色自主联网")
+    assert.equal(await autoSearch.isChecked(), false)
+    await autoSearch.check()
+    const firstActor = p.getByRole("button", { name: /^允许.+联网$/ }).first()
+    assert.equal(await firstActor.getAttribute("aria-pressed"), "true")
+    await firstActor.click()
+    assert.equal(await firstActor.getAttribute("aria-pressed"), "false")
+    await autoSearch.uncheck()
     await p.getByLabel("允许闲聊短评", { exact: false }).first().uncheck()
     await button("深色")
     await button("保存设置")
     await pause(200)
     assert.equal((await cmd("state")).value.settings.casual, false)
+    assert.equal((await cmd("state")).value.settings.autoSearch, false)
+    assert.equal((await cmd("state")).value.settings.offlineActors.length, 1)
     await snap("settings")
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+    })
+    await button("一键清理已删内容")
+    await pause(150)
+    assert.ok(readFileSync(privacyBackup).includes(Buffer.from("保留测试原文")))
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
+    })
+    await button("一键清理已删内容")
+    await p.locator(".toast").filter({ hasText: "清理完成" }).waitFor()
+    assert.equal(readFileSync(privacyBackup).includes(Buffer.from("保留测试原文")), false)
+    assert.equal((await cmd("check")).value, "ok")
+    console.log("Delete, cancel, selective backup cleanup, safe SVG, code, map and native search settings OK")
     await button("聊天")
     await p.locator(".toast").waitFor({ state: "hidden" })
     await snap("dark")

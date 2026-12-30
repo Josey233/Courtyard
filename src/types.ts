@@ -113,7 +113,19 @@ export type Room = {
   muted: string[]
   updated: number
 }
+export type SearchInfo = {
+  called?: boolean
+  partial?: boolean
+  model: string
+  query?: string
+  links: { url: string; title: string }[]
+  text?: string
+  error?: string
+  suggestions?: string
+  queries?: string[]
+}
 export type Message = {
+  search?: SearchInfo
   hosted?: boolean
   ruling?: Record<string, Presence>
   recap?: string
@@ -137,6 +149,8 @@ export type Message = {
   attachments?: { kind: string; path: string }[]
 }
 export const defaults = {
+  autoSearch: false,
+  offlineActors: [] as string[],
   rhythm: true,
   casual: true,
   varied: true,
@@ -249,7 +263,7 @@ export type Round = {
   errors: string[]
 }
 export type Line = { image?: string; role: "assistant" | "user"; content: string }
-export type Prompt = { system: string; history: Line[]; stable?: number }
+export type Prompt = { web?: boolean; system: string; history: Line[]; stable?: number }
 export type Records = {
   providers: Provider
   profiles: Profile

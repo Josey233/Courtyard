@@ -24,6 +24,7 @@ import "./reading.css"
 import "./quality.css"
 import "./media.css"
 import "./comfort.css"
+import "./choices.css"
 import { Surge } from "./comfort"
 import { Playback } from "./audio"
 const pages = {

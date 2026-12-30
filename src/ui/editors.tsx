@@ -1,10 +1,11 @@
 import { autoPrefix, cacheAdapter } from "../cachePolicy"
-import { useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { CapButton } from "./mediaUI"
 import { PortraitSelector } from "./art"
 import { Face, residents } from "./portraits"
 import {
   Camera,
+  ChevronDown,
   History,
   Upload,
   FileDown,
@@ -68,6 +69,80 @@ function controls(m: Profile, f: ReturnType<typeof form>["f"]) {
     </>
   )
 }
+// Model IDs accept free text. The suggestion list is local to the chosen connection.
+function ModelId({ value, models, change }: { value: string; models: string[]; change: (id: string) => void }) {
+  const id = useId()
+  const list = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const [open, show] = useState(false)
+  const [all, expand] = useState(false)
+  const [at, move] = useState(-1)
+  const choices = all ? models : models.filter((x) => x.toLowerCase().includes(value.trim().toLowerCase()))
+  const visible = open && choices.length > 0
+  const close = () => { show(false); move(-1) }
+  const pick = (x: string) => { change(x); close(); field.current?.focus() }
+  useEffect(() => {
+    const node = list.current!
+    if (visible) node.showPopover()
+    else node.hidePopover()
+    if (at >= 0) node.children[at]?.scrollIntoView({ block: "nearest", container: "nearest" } as ScrollIntoViewOptions)
+    else node.scrollTop = 0
+  }, [visible, at, value])
+  return (
+    <div className="modelId full" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) close() }}>
+      <label>
+        模型 ID
+        <input
+          ref={field}
+          value={value}
+          autoComplete="off"
+          role="combobox"
+          aria-controls={id}
+          aria-expanded={visible}
+          aria-activedescendant={visible && choices[at] ? id + at : undefined}
+          aria-autocomplete="list"
+          placeholder="自由填写，或从已获取列表选择"
+          onClick={() => { if (!visible) { expand(true); show(true); move(models.indexOf(value)) } }}
+          onChange={(e) => { change(e.target.value); expand(false); move(-1); show(true) }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || !models.length) return
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault()
+              if (!visible) { expand(true); show(true) }
+              const n = visible ? choices.length : models.length
+              move(e.key === "ArrowDown" ? (at + 1) % n : at <= 0 ? n - 1 : at - 1)
+            } else if (visible && e.key === "Escape") {
+              e.preventDefault()
+              close()
+            } else if (visible && e.key === "Enter" && choices[at]) {
+              e.preventDefault()
+              pick(choices[at])
+            }
+          }}
+        />
+      </label>
+      {!!models.length && (
+        <button type="button" tabIndex={-1} aria-label="浏览已获取的模型" aria-expanded={visible}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (visible && all) return close()
+            field.current?.focus()
+            expand(true); show(true); move(models.indexOf(value))
+          }}>
+          <ChevronDown />
+        </button>
+      )}
+      <div ref={list} popover="manual" className="modelChoices" id={id} role="listbox" aria-label="已获取的模型">
+        {visible && choices.map((x, i) => (
+          <div key={i} id={id + i} role="option" aria-selected={i === at}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => pick(x)}>
+            {x}{x === value && <Check />}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) {
   const { f, patch } = form(v, set)
   const p = ui.data.providers.find((x) => x.id === v.provider)
@@ -88,20 +163,7 @@ function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) 
     <>
       {f("provider", "连接", [["", "请选择"], ...options(ui.data.providers)])}
       {f("name", "配置名称", "text", "留空使用模型 ID")}
-      <label className="full">
-        模型 ID
-        <input
-          value={v.model}
-          list="models"
-          onChange={(e) => patch("model", e.target.value)}
-          placeholder="自由填写，或从已获取列表选择"
-        />
-        <datalist id="models">
-          {p?.models.map((x) => (
-            <option key={x}>{x}</option>
-          ))}
-        </datalist>
-      </label>
+      <ModelId key={v.provider} value={v.model || ""} models={p?.models || []} change={(x) => patch("model", x)} />
       {f("stream", "流式输出", "bool")}
       {f("confirm", "每次调用前确认", "bool")}
       <Fold name="模型能力与推理参数">
@@ -286,7 +348,7 @@ function ConnectionFields({ v, set }: { v: any; set: (v: any) => void }) {
           "proxy",
           "HTTP(S) 代理地址",
           "password",
-          v.secured ? "留空保留原值" : "可选，如 http://127.0.0.1:7890",
+          v.secured ? "留空保留原值" : "可选，填写完整的代理地址和端口",
           true,
         )
       ) : (
@@ -311,7 +373,7 @@ function ConnectionFields({ v, set }: { v: any; set: (v: any) => void }) {
           </>
         )}
         {f("clear", "清除旧凭据并重新保存", "bool")}
-        {f("timeout", "超时 / 秒", "number")}
+        {f("timeout", "超时 / 秒（流式聊天按正文间隔）", "number")}
         {f("retries", "失败重试次数", "number")}
         {f("parallel", "最大并发", "number")}
         {f("credit", "一次性赠送金额", "number")}

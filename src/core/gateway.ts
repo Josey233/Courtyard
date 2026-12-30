@@ -14,12 +14,18 @@ import {
   type Meter,
 } from "./protocol"
 import { Diagnostics } from "./diagnostics"
+import { allowsSearch } from "../search"
 import { retryDelay } from "./limits"
 export type Context = {
+  onSearch?: () => void
+  modelInfo?: boolean
+  search?: import("../types").SearchInfo
   version?: number
   validate?: () => void
   snapshot?: Record<string, unknown>
   target?: string
+  game?: { rule: string; index: number; total: number }
+  separate?: boolean
   message?: string
   onUsage?: (row: Usage) => void
   addressed?: boolean
@@ -313,16 +319,36 @@ export class Gateway {
           throw Error("连接配置已变更，请重试")
         c.validate?.()
         const policyKey = JSON.stringify([p.id, p.revision, m.model, m.cachePolicy])
-        const request = this.unsupported.has(policyKey) ? { ...t, stable: undefined } : t
+        const unmarked = this.unsupported.has(policyKey)
+        let request = unmarked ? { ...t, stable: undefined } : t
+        if (actor) {
+          const web = !c.room?.story && allowsSearch(this.db.settings, actor.id, p)
+          request = { ...request, web }
+          c.search = undefined
+        }
+        if (actor && !c.room?.story && c.modelInfo) {
+          // Resolve the routing fact at each attempt, including a temporary fallback.
+          const at = request.history.findLastIndex((x) => x.role === "user")
+          if (at >= 0) {
+            const history = request.history.slice()
+            const line = history[at]
+            history[at] = {
+              ...line,
+              content: "本条请求型号 " + m.model + (temporary ? "（临时备用）" : "") + "。\n" + line.content,
+            }
+            request = { ...request, history }
+          }
+        }
         const row = this.reserve(m, p, c, job, request, undefined, temporary),
-          meter: Meter = {},
-          timeout = AbortSignal.timeout(Math.max(1, p.timeout * 1000))
-        const signal = AbortSignal.any([c.signal, timeout])
+          meter: Meter = request.web ? { search: { model: m.model, links: [] }, onSearch: c.onSearch } : {},
+          timeout = new AbortController()
+        const timer = setTimeout(() => timeout.abort(), Math.max(1, p.timeout * 1000))
+        const signal = AbortSignal.any([c.signal, timeout.signal])
         let finishProbe: (() => void) | undefined
         let finishTrace: (() => void) | undefined
         let text = ""
         try {
-          if (job === "聊天") c.onAttempt?.(row.time, target ? m.model : undefined, recovering, temporary)
+          if (job === "聊天") c.onAttempt?.(row.time, m.model, recovering, temporary)
           const answer = await send(
             p,
             m,
@@ -331,6 +357,9 @@ export class Gateway {
             job,
             signal,
             (s) => {
+              // Only visible progress extends the idle timeout. The scheduler
+              // still owns the absolute round deadline and cancellation.
+              if (s && job === "聊天" && c.round && m.stream && !signal.aborted) timer.refresh()
               if (!text) row.first = Date.now() - row.time
               text += s
               delta(s)
@@ -340,16 +369,18 @@ export class Gateway {
             (body) => {
               c.validate?.()
               finishProbe = this.prefixes.observe(p, request, row, marked(body))
-              if (request !== t) row.cacheMode = "兼容回退"
+              if (unmarked) row.cacheMode = "兼容回退"
               if (c.room && this.db.settings.debug)
                 finishTrace = this.debug.begin(c, row, body, p.protocol, secret)
             },
           )
           signal.throwIfAborted()
           row.status = "成功"
+          const info = meter.search
+          if (info?.called) c.search = info
           return answer
         } catch (e) {
-          const reason = c.signal.aborted ? "已取消" : timeout.aborted ? "请求超时" : (e as Error).message
+          const reason = c.signal.aborted ? "已取消" : timeout.signal.aborted ? "请求超时" : (e as Error).message
           row.status = reason
           if (
             e instanceof UnsupportedCache &&
@@ -366,6 +397,7 @@ export class Gateway {
             row.status = "接口拒绝缓存标记，改用原格式"
             continue
           }
+          if (meter.search?.called) throw Error(reason + "（已调用检索，未自动重试）")
           if (job === "质量检测" || job === "主持") throw Error(reason)
           if (temporary) throw Error("备用模型 " + m.model + " 回复失败 · " + reason)
           if (recovering) throw Error("补答失败 · " + reason)
@@ -440,10 +472,11 @@ export class Gateway {
             c.signal.aborted ||
             text ||
             i >= p.retries ||
-            !(timeout.aborted || (e instanceof RemoteError && e.retry))
+            !(timeout.signal.aborted || (e instanceof RemoteError && e.retry))
           )
             throw Error(reason)
         } finally {
+          clearTimeout(timer)
           row.latency = Date.now() - row.time
           row.estimated = job !== "模型列表" && (meter.input == null || meter.output == null)
           row.input = meter.input ?? row.input

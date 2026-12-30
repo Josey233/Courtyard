@@ -25,6 +25,7 @@ import {
 import { join, dirname } from "node:path"
 import { windowsVoice } from "./core/mediaTransport"
 import { Store, verify, stamp } from "./core/db"
+import { searchURL } from "./search"
 import { readTranscript, insertTranscript, type ImportRow } from "./core/import"
 import { Service } from "./core/service"
 import { defaults, charDefaults, type Settings } from "./types"
@@ -545,6 +546,53 @@ async function command(w: BrowserWindow, op: string, a: any) {
     case "index":
       db.rebuild()
       return
+    case "openSource": {
+      const ref = db.message(a.id)?.search
+      if (ref?.suggestions && typeof a.suggestion === "string") {
+        const target = searchURL(a.suggestion)
+        if (
+          target &&
+          ["www.google.com", "vertexaisearch.cloud.google.com"].includes(new URL(target).hostname) &&
+          ref.suggestions.replaceAll("&amp;", "&").includes(a.suggestion)
+        )
+          return shell.openExternal(target)
+        throw Error("无效的搜索建议")
+      }
+      const link = ref?.links[a.index]
+      const query = ref?.queries?.[a.google]
+      const raw =
+        typeof query === "string" ? "https://www.google.com/search?q=" + encodeURIComponent(query) : link?.url
+      const url = searchURL(raw)
+      if (!url) throw Error("该来源不可用")
+      if (typeof query === "string") return shell.openExternal(url)
+      const answer = await dialog.showMessageBox(w, {
+        message: "在默认浏览器打开 " + new URL(url).hostname + "？",
+        detail: url,
+        buttons: ["取消", "打开"],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (answer.response === 1) await shell.openExternal(url)
+      return
+    }
+    case "cleanDeleted":
+      return lifecycle(async () => {
+        s.checkCleanup()
+        const result = await dialog.showMessageBox(w, {
+          type: "warning",
+          title: "清理已删除内容",
+          message: "同时清理当前资料目录中庭院生成的旧备份？",
+          detail:
+            "这会永久清理本版起删除的聊天、单条消息及相关残留，压缩数据库并清空共享朗读缓存。已保留的记录和记忆、现有聊天、独立分支、游戏存档、角色设置和费用都保留。\n\n其他目录、手动导出和改名的备份不在范围内。操作无法撤销。",
+          buttons: ["取消", "确认清理"],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        if (result.response !== 1 || quitting) return
+        const done = s.cleanDeleted()
+        changed()
+        return done
+      })
     case "backup":
       return db.backup()
     case "check":

@@ -28,3 +28,25 @@ credentials*.json
 *.tsbuildinfo
 .vscode/
 .idea/
+
+# Private exports, service accounts and local release material
+*.jsonl
+*.ndjson
+*.pfx
+*.jks
+*service_account*.json
+*firebase-adminsdk*.json
+application_default_credentials.json
+*.har
+*.tar
+*.7z
+*.rar
+*.patch
+*.bundle
+*.zip.*
+/发布准备/
+/专项验证/
+/日志/
+/备份/
+/缓存/
+/导出/

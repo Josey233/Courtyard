@@ -1,9 +1,12 @@
 import { autoPrefix, cacheAdapter } from "../cachePolicy"
+import { searchKind, parseSources } from "../search"
 import { bearer, vertexBase, forgetVertex } from "./vertex"
 import { classifyLimit, type Limit } from "./limits"
 import { fetch, ProxyAgent } from "undici"
 import type { Provider, Profile, Secret, Prompt } from "../types"
 export type Meter = {
+  onSearch?: () => void
+  search?: import("../types").SearchInfo
   input?: number
   output?: number
   cached?: number
@@ -11,7 +14,17 @@ export type Meter = {
   reasoning?: number
 }
 export type Job =
-  "聊天" | "调度" | "摘要" | "提取" | "向量" | "测试" | "模型列表" | "质量检测" | "主持" | "生图" | "语音"
+  | "聊天"
+  | "调度"
+  | "摘要"
+  | "提取"
+  | "向量"
+  | "测试"
+  | "模型列表"
+  | "质量检测"
+  | "主持"
+  | "生图"
+  | "语音"
 export class RemoteError extends Error {
   constructor(
     msg: string,
@@ -73,9 +86,10 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
     if (!/^[a-zA-Z0-9._-]+$/.test(m.model.trim()) || m.model.trim() === "gemini-4helium")
       throw Error("请核对模型 ID，Helium 请填 gemini-helium")
   }
+  const web = job === "聊天" && t.web ? searchKind(p) : undefined
   const g = p.protocol === "gemini" || p.protocol === "vertex",
     a = p.protocol === "claude",
-    r = p.protocol === "responses"
+    r = p.protocol === "responses" || web === "百炼"
   const model = m.model.trim(),
     stream = m.stream,
     cap = (s: string) => m.caps.includes(s)
@@ -121,6 +135,10 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
         throw Error("扩展参数不可覆盖身份、密钥、模型或消息结构")
       args[k] = v
     }
+  if (web && r) {
+    args.tools = [{ type: "web_search" }]
+    if (web === "OpenAI") args.include = ["web_search_call.action.sources"]
+  }
   const history: typeof t.history = []
   for (const line of t.history) {
     const last = history.at(-1)
@@ -158,11 +176,12 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
           parts: [{ text: l.content }, ...(l.image ? [{ inlineData: split(l.image) }] : [])],
         })),
         generationConfig: args,
+        ...(web === "Google" ? { tools: [{ googleSearch: {} }] } : {}),
       },
     }
   if (a) return { path: "/messages", body: { model, stream, system: t.system, messages, ...args } }
-  // No changes to stories, auxiliary calls, images, custom endpoints or user-specified cache options.
-  const adapter = cacheAdapter(p, model)
+  // Explicit Chat Completions cache markers do not carry over to Bailian Responses.
+  const adapter = web === "百炼" ? undefined : cacheAdapter(p, model)
   if (
     job === "聊天" &&
     adapter &&
@@ -395,6 +414,11 @@ export async function send(
     let result = "",
       finish = ""
     const collect = (e: any) => {
+      if (u.search) {
+        const called = u.search.called
+        parseSources(e, u.search)
+        if (!called && u.search.called) u.onSearch?.()
+      }
       finish =
         e.choices?.[0]?.finish_reason ||
         e.candidates?.[0]?.finishReason ||

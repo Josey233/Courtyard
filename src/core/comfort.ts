@@ -39,11 +39,11 @@ export function conversationHints(
       hints.push("距你上次说话约" + own)
     if (hints.length) hints.push("不必特意提起时间间隔")
   }
-  if (s.rhythm && prior.length && !hints.length) hints.push("心情可以自然延续，换话题也行")
+  if (s.rhythm && prior.length && !hints.length && prior.at(-1)?.author === actor) hints.push("刚才是你在聊")
   if (group && s.varied && rows.some((x) => x.round === turn && x.author))
-    hints.push("别人刚说过的观点就别复述了，顺着聊或直接回用户都行")
-  if (s.casual) hints.push("像熟人群聊那样自然短回，别客套也别硬找话题")
-  return hints.length ? "\n" + hints.join("，") + "。" : ""
+    hints.push("顺着用户刚聊起的话，也可以直接和群友聊")
+  if (s.casual) hints.push("随口聊可以只接最有感觉的那一点。想深聊就把眼下的问题讲透，旁枝可以留着一起聊")
+  return hints.length ? "\n" + hints.join("。") + "。" : ""
 }
 
 export function roomView(db: Store, r: Room) {

@@ -157,7 +157,8 @@
   color: var(--gold);
 }
 .history {
-  padding: 18px clamp(18px, 2.05vw, 38px) 3px;
+  scrollbar-gutter: stable both-edges;
+  padding: 18px 10px 3px;
 }
 .newRoom {
   height: auto;
@@ -182,7 +183,8 @@
   font-size: 11px;
 }
 article {
-  gap: 13px;
+  --message-gap: 13px;
+  gap: var(--message-gap);
   margin: 0 0 7px;
 }
 article.mine .avatar {

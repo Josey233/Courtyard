@@ -311,12 +311,42 @@ export function SettingsPage({ ui }: { ui: UI }) {
       <div className="grid">
         <Basics v={v} set={set} />
         <Fold name="日常聊天">
+          {f("autoSearch", "允许角色自主联网", "bool")}
+          {v.autoSearch && (
+            <div className="full chips">
+              {ui.data.characters.map(({ id, name }) => {
+                const allowed = !v.offlineActors.includes(id)
+                return (
+                  <button
+                    key={id}
+                    aria-label={"允许" + name + "联网"}
+                    aria-pressed={allowed}
+                    className={allowed ? "chosen" : "outline"}
+                    onClick={() =>
+                      set({
+                        ...v,
+                        offlineActors: allowed
+                          ? [...v.offlineActors, id]
+                          : v.offlineActors.filter((x) => x !== id),
+                      })
+                    }
+                  >
+                    {allowed && <Check size={14} />}
+                    {name}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          <small className="full">
+            选中的角色可用各自模型的原生搜索，自己决定何时查、查什么。搜索词可能包含聊天中的私人信息，多人检索可能分别计费。仅支持部分官方连接。
+          </small>
           <p className="full">
             隔一阵再聊会收起无关的旧话题。需要接上文时，角色可以多用一次请求回看。引用原消息可直接接着聊。跑团和独立讨论沿用各自规则。
           </p>
           {f("gaps", "感知发言间隔", "bool")}
           {f("rhythm", "延续话题与语气", "bool")}
-          {f("varied", "群聊少重复", "bool")}
+          {f("varied", "鼓励直接和群友聊", "bool")}
           {f("casual", "允许闲聊短评", "bool")}
           {f("drafts", "本机保存草稿", "bool")}
           <small className="full">关闭并保存会清空本机现有草稿。</small>
@@ -329,6 +359,10 @@ export function SettingsPage({ ui }: { ui: UI }) {
           {f("requests", "每回合请求上限（含重试）", "number")}
           {f("seconds", "回合限时 / 秒", "number")}
           {f("consecutive", "允许连续发言", "bool")}
+          <small className="full">
+            自然聊天中，调度模型推荐人选，发言积极性与插话倾向也参与选择。每人上限设为
+            2、关闭连续发言，同一个人就能隔着别人再接话。明确要求全员参加的游戏会临时放宽本轮人数和请求上限。
+          </small>
         </Fold>
         <Fold name="费用与请求预算">
           <p className="full">0 表示不限。费用上限需先配置价格。单角色预算在角色编辑页设置。</p>
@@ -403,6 +437,16 @@ export function SettingsPage({ ui }: { ui: UI }) {
         <button className="outline" onClick={async () => toast("数据库完整性 · " + (await call("check")))}>
           <ShieldCheck />
           检查完整性
+        </button>
+        <button
+          className="outline"
+          onClick={async () => {
+            const done = await call("cleanDeleted")
+            if (done) toast("清理完成 · " + done.count + " 项删除记录 · 同步 " + done.backups + " 份备份")
+          }}
+        >
+          <Trash2 />
+          一键清理已删内容
         </button>
         <button className="outline" onClick={() => call("export", { kind: "all" })}>
           <FileDown />

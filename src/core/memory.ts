@@ -46,6 +46,17 @@ function cosine(x: number[], y: number[]) {
   }
   return c / Math.sqrt(a * b || 1)
 }
+// A model can select a passage, but cannot rewrite it or assign its author.
+// Mask quotes before selection so that repeating someone's words isn't an endorsement.
+function evidence(m: Message) {
+  return m.text
+    .slice(0, 800)
+    .replace(
+      /(?:^|\n)\s*>[^\n]*|「[^」]*(?:」|$)|“[^”]*(?:”|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)|`[^`]*(?:`|$)/gu,
+      "…",
+    )
+}
+
 export class MemoryEngine {
   constructor(
     public db: Store,
@@ -143,7 +154,7 @@ export class MemoryEngine {
     )
       return
     const reject = new Set<string>()
-    const semanticRows: { kind: string; text: string; slot?: string; owner?: string; peer?: string }[] = []
+    const semanticRows: { msg: Message; kind: string; quote: string; slot: string; peer?: string }[] = []
     let usedSemantic = false
     const sensitive = /(?:sk-[\w-]{4,}|api.?key|密码|密钥|令牌|bearer\s)/i
     const profile =
@@ -187,14 +198,16 @@ export class MemoryEngine {
           c.round?.errors.push("记忆筛选未完成，保留本地提取结果")
         }
       } else if (canCall && residualLen >= 16) {
-        const transcript = recentRows
-          .map((m) => (m.author ? m.name : "用户") + "：" + m.text.slice(0, 400))
-          .join("\n")
+        const transcript = recentRows.map((m, i) => ({
+          source: i + 1,
+          speaker: m.author ? m.name : "用户",
+          text: evidence(m),
+        }))
         try {
           const output = await this.api.call({ ...profile, stream: false }, c, "提取", {
             system:
-              '你是群聊记忆整理员。从这段新对话里提取值得记住的信息，返回严格 JSON 数组（0 到 3 条，没值得记的直接返回 []）。不要输出解释或多余文字。\n每条格式：{"kind":"临时情景"|"用户偏好"|"共同经历"|"庭院文化"|"角色印象","text":"一句话自然描述(<=60字)","slot":"可选短槽位","owner":"仅角色印象填角色名","peer":"仅对他人印象填对方名"}\n规则：\n- 临时情景：刚发生的具体生活近况或吐槽（如周末逛集市、买到喜欢的东西、刚发生的趣事），方便这几天自然接茬。\n- 用户偏好/共同经历/庭院文化：稳定的喜好、习惯、雷区或约定。\n- 单次对话中的临时提醒、开玩笑或针对某一轮的纠正（如某轮临时让某人认真分析），不要写成长期的「用户偏好」。\n- 角色印象：仅当某角色对另一人或某事产生明显新印象/小账时记 1 条。\n- 严禁记录密钥、密码、API Key、令牌或编造未说过的内容。',
-            history: [{ role: "user", content: transcript }],
+              '只选今后值得记住的原话，返回 JSON 数组，最多三条，无则 []。格式 {"source":1,"kind":"用户偏好"|"临时情景"|"共同经历"|"庭院文化"|"角色印象","quote":"该条中连续完整的原句，80字以内","peer":"印象对象的名字","slot":"可选"}。前四类只摘用户亲口确认的事，偏好须长期有效。角色印象只摘角色本人明确评价另一成员的原句，含对方名字。略过玩笑、转述、推测、表演和隐私。source 填原消息序号，不要改写。',
+            history: [{ role: "user", content: JSON.stringify(transcript) }],
           })
           c.signal.throwIfAborted()
           const cleaned = output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")
@@ -210,15 +223,20 @@ export class MemoryEngine {
               if (semanticRows.length >= 3) break
               if (!item || typeof item !== "object") continue
               const kind = String(item.kind || "")
-              const text = String(item.text || "").trim()
-              if (!allowedKinds.has(kind) || !text || text.length > 80 || sensitive.test(text)) continue
-              semanticRows.push({
-                kind,
-                text,
-                slot: item.slot ? String(item.slot).trim().slice(0, 24) : "",
-                owner: item.owner ? String(item.owner).trim() : "",
-                peer: item.peer ? String(item.peer).trim() : "",
-              })
+              if (!Number.isInteger(item.source) || !allowedKinds.has(kind)) continue
+              const msg = recentRows[item.source - 1]
+              const quote = typeof item.quote === "string" ? item.quote.trim() : ""
+              if (!msg || !!msg.author !== (kind === "角色印象") || !quote || quote.length > 80) continue
+              if (msg.author && !r.members.includes(msg.author)) continue
+              if (
+                sensitive.test(quote) ||
+                !transcript[item.source - 1].text.includes(quote) ||
+                !msg.text.includes(quote)
+              )
+                continue
+              const slot = typeof item.slot === "string" ? item.slot.trim().slice(0, 24) : ""
+              if (sensitive.test(slot) || (item.peer != null && typeof item.peer !== "string")) continue
+              semanticRows.push({ msg, kind, quote, slot, peer: item.peer })
             }
             usedSemantic = true
           }
@@ -231,7 +249,21 @@ export class MemoryEngine {
     c.signal.throwIfAborted()
     if (!this.db.get("rooms", r.id)) return
     this.db.transaction(() => {
-      const intact = profile ? rows.filter((m) => this.db.message(m.id)?.text === m.text) : rows
+      const intact = profile
+        ? rows.filter((m) => {
+            const current = this.db.message(m.id)
+            return (
+              current &&
+              current.text === m.text &&
+              current.author === m.author &&
+              current.room === r.id &&
+              current.state === "done" &&
+              !current.story &&
+              !current.excluded &&
+              !this.db.meta("manual:" + m.id)
+            )
+          })
+        : rows
       if (usedSemantic) {
         // Always persist explicit "记住..." notes and local dynamic state updates.
         const cast = this.db.all("characters")
@@ -250,36 +282,35 @@ export class MemoryEngine {
             for (const note of userNotes(m.text).filter((n) => n.explicit)) this.save(r, m, note)
           }
         }
-        const latestUser = intact.findLast((m) => !m.author)
         const roomMembers = cast.filter((ch) => r.members.includes(ch.id))
-        for (const item of semanticRows) {
-          if (item.kind === "角色印象") {
-            const actor = roomMembers.find((ch) => ch.name === item.owner)
-            const msg = actor ? intact.findLast((m) => m.author === actor.id) : undefined
-            if (!actor || !msg) continue
-            const peer = item.peer ? roomMembers.find((ch) => ch.name === item.peer && ch.id !== actor.id) : undefined
+        for (const { msg, kind, quote, slot, peer } of semanticRows) {
+          if (!intact.includes(msg)) continue
+          if (msg.author) {
+            if (!this.db.settings.dynamics || !peer || !quote.includes(peer)) continue
+            const targets = roomMembers.filter((ch) => ch.name === peer)
+            if (targets.length !== 1 || targets[0].id === msg.author) continue
+            const target = targets[0].id
             this.save(
               r,
               msg,
               {
                 kind: "角色关系",
-                text: item.text,
-                slot: "state:印象:" + (peer ? peer.id : keyText(item.text).slice(0, 12)),
+                text: msg.name + "说过「" + quote + "」",
+                slot: "state:印象:" + target,
                 ttl: 30 * day,
-                peer: peer?.id,
+                peer: target,
               },
               "self",
             )
           } else {
-            if (!latestUser) continue
-            const ep = item.kind === "临时情景"
+            const ep = kind === "临时情景"
             this.save(
               r,
-              latestUser,
+              msg,
               {
-                kind: item.kind,
-                text: item.text,
-                slot: item.slot ? (ep ? "ep:" : "") + item.slot : "",
+                kind,
+                text: "用户说过「" + quote + "」",
+                slot: slot ? (ep ? "ep:" : "") + slot : "",
                 ttl: ep ? 5 * day : undefined,
               },
               "extract",
@@ -298,6 +329,7 @@ export class MemoryEngine {
     skip: Set<string>,
     speakers: string[] = [],
     cut?: { time: number; ids: Set<string> },
+    closedAt?: number,
   ) {
     const s = this.db.settings,
       hit = this.db.matches(query)
@@ -308,6 +340,13 @@ export class MemoryEngine {
           (!cut ||
             (m.updated <= cut.time && (!m.source || m.room !== ctx.room!.id || cut.ids.has(m.source)))) &&
           allowed(m, ctx.room!, ctx.actor!) &&
+          !(
+            closedAt &&
+            m.auto &&
+            !m.pinned &&
+            m.updated < closedAt &&
+            (m.kind === "临时情景" || m.slot?.startsWith("state:印象:"))
+          ) &&
           (!isDynamic(m) || s.dynamics) &&
           (!skip.has(m.source) || m.pinned || !m.auto) &&
           !(m.auto && m.source && this.db.message(m.source)?.story),
@@ -350,12 +389,15 @@ export class MemoryEngine {
     // A lone ambiguous bigram across unrelated notes is a weak signal on
     // a long query. Keep direct short lookups, names and vector matches.
     const words = topicWords(query)
+    // A name in a new group question is weak evidence for an unrelated
+    // episode about a member. Keep names for actual relationship memories.
+    const names = new Set(ctx.room!.members.map((k) => this.db.get("characters", k)?.name.toLowerCase()))
     const frequency = new Map<string, number>()
     const matches = new Map<string, string[]>()
     for (const m of candidates) {
       const shared = terms(m.text)
         .split(" ")
-        .filter((w) => words.has(w))
+        .filter((w) => words.has(w) && !(m.kind === "临时情景" && m.auto && !m.pinned && names.has(w)))
       matches.set(m.id, shared)
       for (const w of shared) frequency.set(w, (frequency.get(w) || 0) + 1)
     }
@@ -369,13 +411,17 @@ export class MemoryEngine {
       25 / (1 + (Date.now() - m.updated) / 864000000) +
       (factor.get(m.id) || 0) * 60
     const now = Date.now()
-    const recentEpisodes = new Set(
+    // Don't resurrect the last scenes on a fresh subject. A vague request
+    // to continue can still use the most recent episode across a long gap.
+    const continuation =
+      /^(?:后来呢|然后呢|(?:上回|上次|刚才|之前)(?:说到哪|聊到哪)?|还记得|接着聊)[吗呢啦了啊？?！!。~～\s]*$/u.test(
+        query.trim(),
+      )
+    const episode =
+      continuation &&
       candidates
-        .filter((m) => m.kind === "临时情景" && now - m.updated <= 2 * day && (!m.expires || m.expires > now))
-        .sort((a, b) => b.updated - a.updated)
-        .slice(0, 3)
-        .map((m) => m.id),
-    )
+        .filter((m) => m.kind === "临时情景" && now - m.updated <= 2 * day)
+        .sort((a, b) => b.updated - a.updated)[0]
     const chosen = new Set<string>()
     let states = 0
     return candidates
@@ -383,11 +429,17 @@ export class MemoryEngine {
         // Pinning protects a fact from replacement and raises its rank.
         // Sending the same fact in every conversation is a separate choice.
         if (m.pinned && m.always) return true
-        if (recentEpisodes.has(m.id)) return true
+        if (m === episode) return true
         const shared = matches.get(m.id)!
         const related =
           shared.length > 1 ||
-          shared.some((w) => words.size <= 5 || w.length > 2 || frequency.get(w) === 1) ||
+          shared.some(
+            (w) =>
+              words.size <= 5 ||
+              w.length > 2 ||
+              (frequency.get(w) === 1 &&
+                (m.pinned || (m.provenance !== "extract" && !m.slot?.startsWith("state:印象:")))),
+          ) ||
           (factor.get(m.id) || 0) > 0.62
         if (isDynamic(m))
           return (
@@ -395,7 +447,9 @@ export class MemoryEngine {
             m.kind === "短期情绪" ||
             (m.kind === "角色关系" &&
               m.people.some(
-                (k) => speakers.includes(k) || query.includes(this.db.get("characters", k)?.name || "\0"),
+                (k) =>
+                  (speakers.includes(k) && !m.slot?.startsWith("state:印象:")) ||
+                  query.includes(this.db.get("characters", k)?.name || "\0"),
               )) ||
             (m.kind === "未完想法" && !query.trim() && now - m.updated < day)
           )

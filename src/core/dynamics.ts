@@ -2,6 +2,13 @@ import type { Character, Memory, Message, Room } from "../types"
 import { terms } from "./db"
 
 export const day = 86400000
+// Only explicit endings. A serious follow-up can still need the joke.
+export function endsBanter(m: Message) {
+  if (m.author) return false
+  return /(?:^|[，,。！!；;\s])(?:(?:这场|这出|[\p{Script=Han}]{1,8}的)?(?:打趣|玩笑|互怼|玩闹|调侃|戏码)(?:就)?(?:到此为止|到这里|到这儿)|(?:别|不)(?:再)?(?:互怼|打趣|闹|拿我开玩笑)了)(?=$|[，,。！!；;~～\s])/u.test(
+    m.text.trim(),
+  )
+}
 export type Note = {
   text: string
   kind: string
@@ -89,7 +96,9 @@ export function developments(m: Message, r: Room, cast: Character[], reply?: Mes
   const selfNames = new Set(["本姑娘", "人家", "我自己"])
   // Only use self-references declared by this speaker, never other members' names.
   for (const field of [speaker?.persona, speaker?.style, speaker?.rules, speaker?.bio]) {
-    for (const match of (field || "").matchAll(/自称(?:为)?[\s「“『"']*(本\p{Script=Han}{1,4})(?=$|[\s\p{P}])/gu))
+    for (const match of (field || "").matchAll(
+      /自称(?:为)?[\s「“『"']*(本\p{Script=Han}{1,4})(?=$|[\s\p{P}])/gu,
+    ))
       selfNames.add(match[1])
   }
   const prefixes = [...selfNames].sort((a, b) => b.length - a.length)
@@ -217,10 +226,9 @@ export function relevant(text: string, query: string) {
     .split(" ")
     .filter((w) => w.length >= 2 && words.has(w)).length
 }
-export function affinity(notes: Memory[], topic: string, last?: string) {
+export function affinity(notes: Memory[], topic: string) {
   let bonus = 0
   for (const m of notes) {
-    if (m.kind === "角色关系" && last && m.people[0] === last) bonus = Math.max(bonus, 15)
     if (["近期兴趣", "自主偏好", "未完想法"].includes(m.kind) && relevant(m.text, topic))
       bonus = Math.max(bonus, 36)
   }

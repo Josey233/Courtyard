@@ -31,8 +31,11 @@ for (const entry of ResEdit.Resource.IconGroupEntry.fromEntries(res.entries)) {
   )
 }
 const vi = ResEdit.Resource.VersionInfo.fromEntries(res.entries)[0]
-vi.setFileVersion(1, 4, 5, 0, 1033)
-vi.setProductVersion(1, 4, 5, 0, 1033)
+const { version } = JSON.parse(readFileSync("dist/package.json", "utf8"))
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Invalid release version")
+const [major, minor, patch] = version.split(".").map(Number)
+vi.setFileVersion(major, minor, patch, 0, 1033)
+vi.setProductVersion(major, minor, patch, 0, 1033)
 vi.setStringValues(
   { lang: 1033, codepage: 1200 },
   {

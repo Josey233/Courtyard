@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import Markdown from "react-markdown"
+import { RichBlock, Evidence, sourceLink } from "./rich"
 import gfm from "remark-gfm"
 import {
   Drama,
@@ -33,7 +34,18 @@ import {
   Camera,
   ImagePlus,
 } from "lucide-react"
-import { Avatar, cropAvatar, prepareChatImage, call, date, toast, Modal, ToggleList, options, type UI } from "./kit"
+import {
+  Avatar,
+  cropAvatar,
+  prepareChatImage,
+  call,
+  date,
+  toast,
+  Modal,
+  ToggleList,
+  options,
+  type UI,
+} from "./kit"
 import type { Room, Retained, Memory, Character, Message, Round, WaitClock } from "../types"
 import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
@@ -582,7 +594,8 @@ function MessageItem({
 }) {
   const [expanded, set] = useState(false)
   const own = !m.author,
-    fold = m.text.length > 1500 && !expanded
+    long = m.text.length > 1500 && m.text.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, "").length > 1500,
+    fold = long && !expanded
   return (
     <article id={"msg" + m.id} className={own ? "mine" : ""}>
       {m.ruling ? (
@@ -644,28 +657,15 @@ function MessageItem({
             skipHtml
             components={{
               img: () => null,
-              a: ({ children, href }) => <span title={href}>{children}</span>,
-              pre: ({ children }) => (
-                <pre>
-                  <button
-                    title="复制代码"
-                    onClick={(e) =>
-                      navigator.clipboard
-                        .writeText(e.currentTarget.parentElement?.querySelector("code")?.innerText || "")
-                        .then(() => toast("代码已复制"))
-                    }
-                  >
-                    <Copy />
-                  </button>
-                  {children}
-                </pre>
-              ),
+              a: sourceLink(m.id, m.search),
+              pre: ({ children }) => <RichBlock ready={m.state === "done"}>{children}</RichBlock>,
             }}
           >
             {m.text}
           </Markdown>
         </div>
-        {m.text.length > 1500 && (
+        {m.search && <Evidence id={m.id} info={m.search} />}
+        {long && (
           <button className="text" onClick={() => set(!expanded)}>
             {expanded ? "收起" : "展开全文"}
             <ChevronDown />
@@ -773,7 +773,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     [last, status] = useState<Round>(),
     [more, hasMore] = useState(false),
     [count, limit] = useState(70)
-  const [members, panel] = useState(window.innerWidth > 1080),
+  const [members, panel] = useState(window.innerWidth > 1110),
     [input, type] = useState(""),
     [reply, quote] = useState<Message>(),
     [edit, editing] = useState<Message>()
@@ -795,6 +795,15 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     [anchor, target] = useState(view?.anchor || view?.first || ""),
     prevHeight = useRef(0),
     [away, setAway] = useState(false)
+  // The member column becomes an overlay at this breakpoint.
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 1110px)")
+    const collapse = () => {
+      if (narrow.matches) panel(false)
+    }
+    narrow.addEventListener("change", collapse)
+    return () => narrow.removeEventListener("change", collapse)
+  }, [])
   const savedDraft = useRef(input)
   useEffect(() => {
     let live = true
@@ -1445,7 +1454,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
             <button
               className="primary send"
               disabled={!input.trim() && (!!edit || !pendingImage)}
-              onClick={submit}
+              onClick={() => submit()}
               title="发送 Enter"
             >
               <Send />

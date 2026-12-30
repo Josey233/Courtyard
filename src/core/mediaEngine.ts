@@ -5,7 +5,7 @@ import {
   readFileSync,
   writeFileSync,
   readdirSync,
-  statSync,
+  lstatSync,
   unlinkSync,
   existsSync,
 } from "node:fs"
@@ -381,11 +381,14 @@ export class MediaEngine {
   }
   prune(mb = 0) {
     if (!existsSync(this.cache)) return 0
+    if (lstatSync(this.cache).isSymbolicLink()) throw Error("语音缓存是目录链接，已跳过")
     const rows = readdirSync(this.cache)
       .filter((x) => /^[a-f0-9]{64}\.(mp3|wav|pcm)$/.test(x))
       .map((x) => {
         const path = join(this.cache, x)
-        return { path, stat: statSync(path) }
+        const stat = lstatSync(path)
+        if (!stat.isFile()) throw Error("语音缓存中存在异常文件，请检查目录")
+        return { path, stat }
       })
     let size = 0
     for (const { path, stat } of rows.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)) {

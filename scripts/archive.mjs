@@ -3,7 +3,10 @@ import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 const stage = mkdtempSync(".work/package-")
-const name = "庭院-1.4.5-win-x64.zip"
+const { version } = JSON.parse(readFileSync("package.json", "utf8"))
+if (!/^\d+\.\d+\.\d+$/.test(version) || JSON.parse(readFileSync("dist/package.json", "utf8")).version !== version)
+  throw Error("Rebuild before archiving this version")
+const name = "Courtyard-" + version + "-win-x64.zip"
 const folder = stage + "/庭院"
 mkdirSync(folder)
 if (

@@ -1,5 +1,6 @@
 import { vertexBase, serviceAccount, forgetVertex } from "./vertex"
 import { Store, id } from "./db"
+import { cleanDeleted, eraseData } from "./cleanup"
 import { Gateway, blank, type Vault } from "./gateway"
 import { Scheduler } from "./scheduler"
 import { controlStory, replay } from "./story"
@@ -41,7 +42,8 @@ function validate(m: Profile) {
   if (m.temperature !== "") checkNumber(Number(m.temperature), 0, 5)
   if (m.topP !== "") checkNumber(Number(m.topP), 0, 1)
   if (m.extra) jsonMap(m.extra)
-  for (const cost of [m.priceIn, m.priceOut, m.freeTokens, Number(m.priceCache), Number(m.priceWrite ?? "")]) checkNumber(cost)
+  for (const cost of [m.priceIn, m.priceOut, m.freeTokens, Number(m.priceCache), Number(m.priceWrite ?? "")])
+    checkNumber(cost)
 }
 export class Service {
   quality: QualityCenter
@@ -337,69 +339,27 @@ export class Service {
     this.scheduler.media.stop({ room: key })
     this.scheduler.debug.delete(key)
     this.tests.get(key)?.abort()
-    const media = { ...this.scheduler.media.rooms }
-    delete media[key]
     db.transaction(() => {
-      const sql = db.db
-      db.remove(kind, key)
-      db.set("mediaRooms", media)
-      const forget = sql.prepare("delete from meta where k=?")
-      const assets = new Set<string>()
-      const collect = (m: Message) => {
-        for (const a of m.attachments || [])
-          if (a.kind === "image" && /^[a-f0-9]{64}$/.test(a.path)) assets.add(a.path)
-      }
-      for (const slot of db.meta("slots:" + key) || []) {
-        for (const m of db.meta("slot:" + slot.id)?.rows || []) collect(m)
-        forget.run("slot:" + slot.id)
-      }
-      for (const prefix of ["slots:", "reading:", "processed:", "summary:"]) forget.run(prefix + key)
-      sql.prepare("delete from meta where instr(k,?)=1").run("draft:" + key + ":")
-      sql.prepare("delete from docs where kind='rounds' and json_extract(body,'$.room')=?").run(key)
-      const ids = new Set(
-        sql
-          .prepare("select id from messages where room=?")
-          .all(key)
-          .map((r) => String(r.id)),
-      )
-      let saved = false
-      for (const m of db.all("memories")) {
-        const local = m.room === key && m.scope !== "global"
-        if (local && !memories) {
-          db.remove("memories", m.id)
-          continue
-        }
-        if (local) saved = true
-        if (!history && ids.has(m.source)) db.put("memories", { ...m, source: "" })
-      }
-      for (const id of ids) forget.run("manual:" + id)
-      if (!history) {
-        for (const row of sql
-          .prepare("select body from messages where room=? and json_type(body,'$.attachments')='array'")
-          .iterate(key))
-          collect(JSON.parse(String(row.body)))
-        sql.prepare("delete from messages where room=?").run(key)
-      }
-      // Images may still belong to a branch, a saved game or a character reference.
-      for (const hash of assets) {
-        if (
-          !sql.prepare("select 1 from messages where instr(body,?) limit 1").get(hash) &&
-          !sql
-            .prepare("select 1 from meta where (k like 'slot:%' or k='mediaActors') and instr(v,?) limit 1")
-            .get(hash)
-        )
-          forget.run("asset:image:" + hash)
-      }
-      if ((history && ids.size) || saved)
-        db.put("retained", {
-          id: key,
-          name: source.name,
-          updated: Date.now(),
-          history: history && !!ids.size,
-          memories: saved,
-        })
+      eraseData(db, key, history, memories)
+      db.set("purge:room:" + key, { history, memories })
     })
-    this.scheduler.media.rooms = media
+    delete this.scheduler.media.rooms[key]
+  }
+  checkCleanup() {
+    if (
+      this.closing ||
+      this.pending.size ||
+      this.tests.size ||
+      this.scheduler.live.size ||
+      this.scheduler.media.pending.size
+    )
+      throw Error("请等当前回复、媒体和检测任务结束后再清理")
+  }
+  cleanDeleted() {
+    this.checkCleanup()
+    this.scheduler.debug.clear()
+    this.scheduler.media.prune()
+    return cleanDeleted(this.db)
   }
   groupLifecycle(key: string, restore: boolean) {
     const from = restore ? "dissolved" : "rooms",
@@ -511,8 +471,9 @@ export class Service {
     db.transaction(() => {
       if (text == null) {
         db.db.prepare("delete from messages where id=?").run(key)
+        db.set("purge:message:" + key, m.room)
         db.changedRoom(m.room)
-      } else db.write({ ...m, text: requireText(text, "消息") })
+      } else db.write({ ...m, search: undefined, text: requireText(text, "消息") })
       for (const x of db.all("memories").filter((x) => x.source === key && x.auto))
         db.put("memories", { ...x, valid: false, updated: Date.now() })
       db.set("summary:" + m.room, null)

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
+import { allowsSearch } from "../search"
 import { isDynamic } from "../types"
 import { conversationHints } from "./comfort"
+import { endsBanter } from "./dynamics"
 import { tokens, Store } from "./db"
 import { inStory, scenePrompt, witnesses } from "./story"
 import { MemoryEngine } from "./memory"
@@ -32,13 +34,21 @@ export function localClock(d: Date) {
 }
 function identity(c: Character, story: boolean) {
   const fields: [string, string][] = [
-    ["昵称", c.nick],
+    ["昵称", c.nick === c.name ? "" : c.nick],
     ["别名", c.aliases],
     ["简介", c.bio],
     ["身份", c.background],
     ["形象", c.look],
-    ["性格", [c.persona, c.personality].filter((v, i, a) => v && (!i || !c.persona.includes(v)) && a.indexOf(v) === i).join("\n")],
-    ["称呼", [c.address && `称用户为${c.address}`, c.others && `其他成员：${c.others}`].filter(Boolean).join("；")],
+    [
+      "性格",
+      [c.persona, c.personality]
+        .filter((v, i, a) => v && (!i || !c.persona.includes(v)) && a.indexOf(v) === i)
+        .join("\n"),
+    ],
+    [
+      "称呼",
+      [c.address && `称用户为${c.address}`, c.others && `其他成员：${c.others}`].filter(Boolean).join("；"),
+    ],
     ["说话方式", c.style],
     ["偏好", c.preference],
     ["情绪", c.emotion],
@@ -65,11 +75,12 @@ function identity(c: Character, story: boolean) {
   lines.push(
     story
       ? "\n只输出你自己的发言与动作，不要替别人发言，也不要加名字前缀或标签。"
-      : "\n这是庭院里的日常聊天，像熟人在群里自然打字那样说话。聊现实话题按常识聊，聊到庭院和彼此日常时可以带点轻松的生活感，不必打破第四面墙，也别写成说明文。闲聊时不分条列点，也不用粗体，不强行总结或结尾反问。只输出你自己的消息内容，不要加名字前缀或标签。",
+      : "\n跟熟人发消息，直接说自己的话，不加署名。现实中的共同经历要有来处。一起玩虚构情景时，用户已做的事算数。你可以当场做完、看到结果。沿用已经发生的变化，猜想仍是猜想。",
   )
   return lines.join("\n")
 }
 export const lookBack = "[[HISTORY]]"
+const recallsEarlier = /记得|上回|上次|之前|先前|前面|以前|刚才|说过|那天|那回|还聊|再说说|接着聊/u
 // A pause is a retrieval boundary, not a topic classifier. A quote or a
 // distinctive shared subject opens the earlier exchange without a second call.
 export function activeStart(rows: Message[]) {
@@ -81,7 +92,7 @@ export function activeStart(rows: Message[]) {
 }
 // Require contiguous evidence rather than adding up unrelated two-character
 // matches from a long message. Indirect follow-ups can still ask to look back.
-function previousTopic(earlier: Message[], query: string) {
+function previousTopic(earlier: Message[], query: string, origin = false) {
   const normalized = query.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
   // Repeating an entire short utterance is poor evidence that the old
   // conversation is back. The same greeting can open many unrelated days.
@@ -95,11 +106,12 @@ function previousTopic(earlier: Message[], query: string) {
     for (let i = 0; i <= word.length - 3; i++) grams.add(word.slice(i, i + 3))
   }
   if (!grams.size) return
-  return earlier.findLast((row) => {
+  const matches = (row: Message) => {
     const body = row.text.toLowerCase()
     for (let i = 0; i <= body.length - 3; i++) if (grams.has(body.slice(i, i + 3))) return true
     return false
-  })
+  }
+  return origin ? earlier.find((row) => !row.author && matches(row)) : earlier.findLast(matches)
 }
 function trim(text: string, max: number) {
   if (max <= 0) return ""
@@ -152,7 +164,11 @@ export async function context(
     (r.story ? scenePrompt(db, r) : "")
   let turnInfo = [
     r.story ? "" : localClock(now),
-    !ctx.addressed && c.silent ? "不想插话或别人已经说到位时，可只返回 [[SILENT]]。" : "",
+    !r.story && allowsSearch(s, c.id, db.get("providers", m.provider))
+      ? "工具范围：默认直接聊天。只有这次问题需要核实外部公开事实时才用 web_search；庭院私事、人设和玩笑留在聊天里。"
+      : "",
+    !ctx.addressed && c.silent && r.kind === "group" ? "想旁听可单独发 [[SILENT]]。" : "",
+    ctx.game ? "约好的游戏，第" + ctx.game.index + "/" + ctx.game.total + "轮。" : "",
     independent
       ? "请先独立表达对主题的看法。"
       : ctx.round?.mode
@@ -170,7 +186,7 @@ export async function context(
   const windowSize = before ? -1 : Math.max(500, Math.ceil(budget / 12) + 200)
   let rows = db.history(r.id, windowSize)
   const mayHaveOlder = rows.length === windowSize
-  if (independent) rows = rows.filter((x) => !x.author || x.round !== ctx.round?.id)
+  if (independent || ctx.separate) rows = rows.filter((x) => !x.author || x.round !== ctx.round?.id)
   if (before) {
     const n = rows.findIndex((x) => x.id === before)
     if (n < 0) throw Error("原消息已变化")
@@ -182,6 +198,35 @@ export async function context(
   const casual = !r.story && !independent && !ctx.round?.mode
   const fullCount = rows.length
   const eligible = rows
+  // Avoid teaching the next topic the tone of a joke that was called off.
+  // Keep originals available for quotes and deliberate callbacks.
+  const closed = casual ? rows.findLastIndex(endsBanter) : -1
+  const question = rows.findLast((x) => !x.author)
+  if (!r.story && /思维导图|脑图|\bsvg\b|矢量图|mermaid/iu.test(question?.text || ""))
+    turnInfo += "\n聊天窗能预览 Markdown 围栏中的静态 svg 和 mermaid 的 mindmap 缩进树。"
+  const askingModel =
+    !r.story &&
+    /型号|模型版本|模型名|哪[一个款家]+模型|用的.{0,6}模型|你们?.{0,6}什么模型|底层模型|版本号|降级|备用模型/u.test(
+      question?.text || "",
+    )
+  if (askingModel) {
+    ctx.modelInfo = true
+    const bindings = witnesses(r).flatMap((key) => {
+      const member = db.get("characters", key)
+      const profile = member && db.get("profiles", member.profile)
+      if (!member || !profile) return []
+      const recent = rows.findLast((x) => x.author === key && x.model)
+      return [
+        member.name +
+          " " +
+          profile.model +
+          (recent?.temporary ? "（上次临时使用 " + recent.model + "）" : ""),
+      ]
+    })
+    turnInfo += "\n庭院本地绑定（非厂商最新版本证明）" + bindings.join("，") + "。"
+  }
+  const recall = question && (question.reply || recallsEarlier.test(question.text))
+  if (closed > 0) rows = rows.slice(closed)
   let timeline = rows
   if (casual && s.gaps && mayHaveOlder) {
     for (const author of ["", c.id]) {
@@ -201,7 +246,6 @@ export async function context(
   if (split) {
     const earlier = rows.slice(0, split)
     const active = rows.slice(split)
-    const question = active.findLast((x) => !x.author)
     linked =
       earlier.find((x) => x.id === question?.reply || x.id === ctx.target) ??
       previousTopic(earlier, question?.text || "")
@@ -211,6 +255,17 @@ export async function context(
     }
   }
   if (folded) turnInfo += "\n较早的聊天已收起。只有本句依赖缺失的上文才单独返回 " + lookBack + " 回看。"
+  if (closed > 0 && recall && question) {
+    const archive = eligible.slice(0, closed)
+    const match = question.reply
+      ? archive.find((x) => x.id === question.reply)
+      : previousTopic(archive, question.text)
+    if (match) {
+      // Retrieve the user's original premise alongside the latest exchange.
+      const premise = !question.reply && previousTopic(archive, question.text, true)
+      rows = [...archive.filter((x) => x === premise || x.round === match.round), ...rows]
+    }
+  }
   const hints = casual
     ? conversationHints(timeline, c.id, ctx.round?.id, s, r.kind === "group", now.getTime())
     : ""
@@ -218,11 +273,7 @@ export async function context(
   const userNow = rows.findLast((x) => !x.author)
   const focus = ctx.target ? rows.find((x) => x.id === ctx.target) : undefined
   const latest = rows.at(-1)
-  const anchor =
-    casual && focus && userNow === focus && latest !== focus && latest?.author !== c.id
-      ? "\n（上面这段是用户发起的，你直接按自己的想法回应即可）"
-      : ""
-  const room = budget - tokens(base + live + anchor) - 110
+  const room = budget - tokens(base + live) - 110
   if (room < 100) throw Error("人格或输出预留超过上下文空间，请调整预算")
   const visual = db.meta("mediaActors")?.[c.id]?.vision && room > 1400
   const currentRound = rows.at(-1)?.round
@@ -306,6 +357,12 @@ export async function context(
     if (!q || q.room !== r.id || q.state !== "done" || !seenHere(q) || (before && !byId.has(q.id))) return
     return q
   }
+  // Keep the user's new message distinct from the replies that share its API role.
+  // Include the separator in selection costs, never in the actor's own messages.
+  const peerStart =
+    casual && !ctx.game && !ctx.addressed && userNow?.round === turn && r.kind === "group"
+      ? current.find((x) => x.author && x.author !== c.id)
+      : undefined
   const label = (x: Message, prev?: Message) => {
     const q = referenceOf(x)
     let rel = ""
@@ -318,7 +375,9 @@ export async function context(
           : sourceLabel(q)
       rel = !x.author ? "(引用 " + refName + ")" : x.link === "reply" ? "(回复 " + refName + ")" : ""
     }
-    return (dates.get(x.id) || "") + sourceLabel(x) + rel + "："
+    const sources = x.author && x.search?.links.length ? "(附网页来源)" : ""
+    const boundary = x === peerStart ? "【群友接话】\n" : ""
+    return boundary + (dates.get(x.id) || "") + sourceLabel(x) + rel + sources + "："
   }
   const raw = (x: Message): Line => {
     const q = !x.author && referenceOf(x)
@@ -382,7 +441,8 @@ export async function context(
     take(x, left / Math.min(4, handoffs.length - i))
   }
   const ceiling = Math.min(usable, recent + priorBudget)
-  const priority = [quoteOf, focus, linked, lastOther, stance, priorAsk].filter(
+  const rule = ctx.game && byId.get(ctx.game.rule)
+  const priority = [quoteOf, rule, focus, linked, lastOther, stance, priorAsk].filter(
     (x): x is Message => !!x && typeof x !== "string" && !selected.has(x.id),
   )
   // Keep the parent questions behind a position or quotation when the thread spans rounds.
@@ -458,36 +518,34 @@ export async function context(
     history.push(line)
   }
   if (!history.length || history.at(-1)?.role === "assistant") {
-    history.push({ role: "user", content: "（轮到你接话了，不想说可回 [[SILENT]]）" })
+    history.push({ role: "user", content: "（接着刚才的话）" })
     recent += 30
   }
   let free = Math.max(0, room - recent),
     facts = "",
     summary = ""
   if (!r.story && s.memory && s.recall && free > 0) {
-    const shortTail =
-      userNow && userNow.text.length < 18
-        ? rows.findLast((x) => x.round !== turn && x !== userNow)?.text.slice(-80) || ""
-        : ""
+    // A direct @ question can request a lookup. Other reactions are
+    // already visible and needn't seed searches on the user's behalf.
+    const handoff = focus?.author && ctx.addressed && /[@＠]/u.test(focus.text)
     const matches = await mem.recall(
       ctx,
-      [
-        userNow?.text || "",
-        shortTail,
-        quoteOf ? quoteOf.text.slice(-180) : "",
-        focus && focus.author ? focus.text.slice(-220) : "",
-      ]
+      [userNow?.text || "", quoteOf ? quoteOf.text.slice(-180) : "", handoff ? focus.text.slice(-220) : ""]
         .filter(Boolean)
         .join(" "),
       seen,
       current.map((x) => x.author),
       before ? { time: db.message(before)!.time, ids: new Set(eligible.map((x) => x.id)) } : undefined,
+      closed >= 0 && !recall ? eligible[closed].time : undefined,
     )
     for (const x of matches) {
       const peer = isDynamic(x) && x.people[0] ? db.get("characters", x.people[0])?.name : ""
       const next = isDynamic(x)
         ? "- " + (peer ? "对" + peer + "：" : x.kind === "短期情绪" ? "当下心情：" : "") + x.text + "\n"
-        : "- " + (x.kind === "临时情景" ? "近期：" : "") + x.text + "\n"
+        : "- " +
+          (x.provenance === "extract" ? "曾聊过：" : x.kind === "临时情景" ? "近期：" : "") +
+          x.text +
+          "\n"
       if (tokens(facts + next) <= Math.min(s.memory, free)) facts += next
     }
     free -= tokens(facts)
@@ -498,8 +556,16 @@ export async function context(
       prev = db.meta(key)
     const digest =
       r.story || (r.kind === "private" && c.isolatedPrivate) ? undefined : db.get("profiles", s.digest)
-    const lines = old.slice(-150).map((x) => ({
-      name: x.author ? x.name + "#" + shortId(x.author) : "用户",
+    // A few overlapping syllables don't justify replaying a stale exchange
+    // on a new topic. Quotes and recent conversation already have priority.
+    let archive = old
+    if (casual && !digest) {
+      const query = userNow?.text || ""
+      const related = recall && previousTopic(old, query)
+      archive = related ? old.filter((x) => x.round === related.round) : []
+    }
+    const lines = archive.slice(-150).map((x) => ({
+      name: sourceLabel(x),
       value: excerpt(x.text, 100),
     }))
     const text = lines.map((x) => x.name + "：" + x.value).join("\n")
@@ -530,34 +596,33 @@ export async function context(
       }
     }
   }
-  const reference = [
-    facts && "你记得的事（记在心里自然聊天就行，别刻意背诵）：\n" + facts.trimEnd(),
-    summary && "更早聊过的大致内容：\n" + summary.trimEnd(),
-  ]
-    .filter(Boolean)
-    .join("\n\n")
+  const reference = facts && "你记得的事：\n" + facts.trimEnd()
   // Keep the latest question (including its quotes/images) and all handoffs after live metadata.
   if (insertAt < 0) insertAt = Math.max(0, history.length - 1)
-  const metadata = [live, reference].filter(Boolean).join("\n\n")
+  const remaining = free - tokens(summary) - 16
+  const contract =
+    rule && rule !== userNow && selected.has(rule.id) && remaining > 24
+      ? excerpt(rule.text.split(/第[一1](?:轮|题)/u)[0].trim(), Math.min(100, remaining))
+      : ""
+  const metadata = [live, reference, contract && "用户的游戏约定：" + contract, casual && "【当前对话】"]
+    .filter(Boolean)
+    .join("\n\n")
   if (metadata) {
     const next = history[insertAt]
     if (next?.role === "user") next.content = metadata + "\n\n" + next.content
     else history.splice(insertAt, 0, { role: "user", content: metadata })
   }
   // Ensure transcripts start with a user turn for APIs like Anthropic Messages and Gemini.
-  if (history[0]?.role === "assistant") {
-    history.unshift({ role: "user", content: "（以下是此前的聊天记录）" })
+  if (summary || history[0]?.role === "assistant") {
+    const earlier = summary ? "更早聊过的大致内容：\n" + summary.trimEnd() + "\n\n" : ""
+    history.unshift({ role: "user", content: earlier + "（以下是此前的聊天记录）" })
     insertAt++
   }
-  // Other members also travel as 'user' on most APIs. Keep chronological
-  // order, but end on the actual addressee rather than an accidental handoff.
-  if (anchor) history.at(-1)!.content += anchor
-  const system =
-    duplicateNames.has(c.name)
-      ? base + `\n（群内有重名成员，你是 ${displayName(c.id, c.name)}。）`
-      : base
+  const system = duplicateNames.has(c.name)
+    ? base + `\n（群内有重名成员，你是 ${displayName(c.id, c.name)}。）`
+    : base
   // Only describe the boundary. Selection, turn metadata, and the messages themselves stay intact.
-  const prompt = { system, history, ...(casual ? {stable: Math.min(insertAt,history.length-1)} : {}) }
+  const prompt = { system, history, ...(casual ? { stable: Math.min(insertAt, history.length - 1) } : {}) }
   return {
     prompt,
     base: system,
@@ -577,7 +642,7 @@ export async function context(
     windowLimited: mayHaveOlder,
     counts: {
       总预算: budget,
-      人格环境: tokens(base + live + anchor),
+      人格环境: tokens(base + live),
       固定开头估算: tokens(base) + history.slice(0, insertAt).reduce((n, l) => n + tokens(l.content), 0),
       记忆: tokens(facts),
       摘要: tokens(summary),
