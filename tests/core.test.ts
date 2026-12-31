@@ -644,17 +644,25 @@ test("02 同连接不同模型与人格；Responses 和 Compatible 非流式", a
     db.put("providers", { ...db.get("providers", "p0")!, protocol })
     for (let i = 0; i < 2; i++) db.put("profiles", { ...db.get("profiles", "m" + i)!, stream: false })
     const { spoken } = await run("@甲 发言", ["c0", "c1"])
-    // A manual selection restricts membership. Check each request against the actual speaker.
-    assert.deepEqual([...spoken].sort(), ["c0", "c1"])
+    assert.deepEqual(spoken, ["c0", "c1"])
     const requests = servers[0].logs.splice(0)
     assert.equal(requests.length, spoken.length)
-    requests.forEach(({ body, url }, index) => {
-      const i = Number(spoken[index].slice(1))
+    requests.forEach(({ body, url }, i) => {
       assert.equal(url, protocol === "responses" ? "/v1/responses" : "/v1/chat/completions")
       assert.equal(body.model, "model-" + i)
       assert.ok(JSON.stringify(body).includes("PERSONA-" + i))
     })
   }
+})
+test("手动选人限制发言范围，范围内点名优先开场，不越过禁言", async (t) => {
+  const { db, chars, run, room } = await setup(t)
+  db.put("characters", { ...chars[0], active: 0, interrupt: 0, priority: 0 })
+  db.put("characters", { ...chars[1], active: 100, interrupt: 100, priority: 100 })
+  assert.deepEqual((await run("@甲 发言", ["c1", "c0"])).spoken, ["c0", "c1"])
+  assert.deepEqual((await run("@乙 发言", ["c0", "c1"])).spoken, ["c1", "c0"])
+  assert.deepEqual((await run("@甲 发言", ["c1"])).spoken, ["c1"])
+  db.put("rooms", { ...room, muted: ["c0"] })
+  assert.deepEqual((await run("@甲 发言", ["c0", "c1"])).spoken, ["c1"])
 })
 test("03 自然接话 · 第二个服务器收到首条已发布回复", async (t) => {
   const { db, servers, run, room } = await setup(t)

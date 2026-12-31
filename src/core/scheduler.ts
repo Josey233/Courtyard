@@ -619,8 +619,15 @@ export class Scheduler {
           trace("指定的开场成员不可用")
           break
         }
+        // Manual selection limits who may speak. A direct address still chooses the opener within it.
+        const selectedOpener =
+          first && daily && action.only?.length && addressed.length
+            ? candidates.find((x) => x.c.id === addressed[0])
+            : undefined
         let pick =
-          (first && !only && !mode && candidates.find((x) => x.c.id === (opening || quoted))) || candidates[0]
+          selectedOpener ||
+          (first && !only && !mode && candidates.find((x) => x.c.id === (opening || quoted))) ||
+          candidates[0]
         let judged = false
         let suggested: string | undefined
         let join = !!mode || first || pick.called || !!only || (!daily && pick.relevance >= 55)

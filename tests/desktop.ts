@@ -283,9 +283,20 @@ async function main() {
     servers[1].state.busyOnce = true
     const input = p.locator(".composer textarea"),
       list = p.locator(".mentionList")
-    // insert() restores the caret on the next frame. Let that finish before replacing the draft.
-    const waitForCaret = () =>
-      input.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+    await input.fill("左右")
+    const selection = await input.evaluate(async (el) => {
+      const field = el as HTMLTextAreaElement
+      field.setSelectionRange(1, 1)
+      document.querySelector<HTMLButtonElement>('button[title="@所有成员"]')!.click()
+      await Promise.resolve()
+      const inserted = [field.value, field.selectionStart]
+      field.select()
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+      return { inserted, range: [field.selectionStart, field.selectionEnd] }
+    })
+    assert.deepEqual(selection, { inserted: ["左@所有成员 右", 7], range: [0, 8] })
+    await input.press("Backspace")
+    assert.equal(await input.inputValue(), "")
     await input.fill("你好世界")
     await input.press("ArrowLeft")
     await input.press("ArrowLeft")
@@ -298,23 +309,19 @@ async function main() {
     await snap("mentions")
     await input.press("Enter")
     assert.equal(await input.inputValue(), "你好@" + names[1] + " 世界")
-    await waitForCaret()
     await input.fill("＠西")
     await input.press("Tab")
     assert.equal(await input.inputValue(), "@西窗 ")
-    await waitForCaret()
     await input.fill("@")
     assert.equal(await input.inputValue(), "@")
     await input.press("ArrowUp")
     assert.equal(await list.locator("[aria-selected=true] b").innerText(), "所有成员")
     await input.press("Enter")
     assert.equal(await input.inputValue(), "@所有成员 ")
-    await waitForCaret()
     await input.fill("")
     assert.equal(await input.inputValue(), "")
     await p.getByTitle("@所有成员", { exact: true }).click()
     assert.equal(await input.inputValue(), "@所有成员 ")
-    await waitForCaret()
     await input.fill("@")
     assert.equal(await input.inputValue(), "@")
     await input.press("Escape")
@@ -323,7 +330,6 @@ async function main() {
     await p.getByTitle("提到成员", { exact: true }).click()
     await list.getByRole("option").first().click()
     assert.equal(await input.inputValue(), "@" + names[0] + " ")
-    await waitForCaret()
     console.log("Mention all, keyboard, cursor, fullwidth filter and mouse OK")
     await p.locator(".composer textarea").fill("@西窗 记住我喜欢红茶，周末喝点什么？")
     await p.locator(".composer textarea").press("Enter")

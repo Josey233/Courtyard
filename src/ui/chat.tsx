@@ -947,16 +947,13 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
     mentionList.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" })
   }, [highlighted?.id, mention?.query])
   function insert(text: string, start: number, end: number) {
-    const next = input.slice(0, start) + text + input.slice(end)
-    updateDraft(next)
-    suggest(undefined)
     const el = area.current!
     el.focus()
-    requestAnimationFrame(() => {
-      if (el.value !== next) return
-      el.setSelectionRange(start + text.length, start + text.length)
-      if (text.endsWith("@")) lookup(el)
-    })
+    // Apply the replacement and caret together, before the next keystroke or selection.
+    el.setRangeText(text, start, end, "end")
+    updateDraft(el.value)
+    if (text.endsWith("@")) lookup(el)
+    else suggest(undefined)
   }
   function chooseMention(item: MentionItem) {
     if (!mention) return
