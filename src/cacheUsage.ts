@@ -21,6 +21,8 @@ function percent(n: number, total: number) {
 // Legacy zeroes mixed missing fields and real misses. Only trust positive legacy counts.
 export function cacheStats(rows: readonly Usage[]) {
   let hits = 0,
+    totalInput = 0,
+    missingInput = false,
     input = 0,
     reported = 0,
     total = 0,
@@ -28,6 +30,8 @@ export function cacheStats(rows: readonly Usage[]) {
   for (const u of rows) {
     if (u.units != null || u.status !== "成功" || u.task === "模型列表") continue
     total++
+    if (Number.isSafeInteger(u.input) && u.input > 0 && !u.estimated) totalInput += u.input
+    else missingInput = true
     if (
       !(u.cacheReported ?? (u.cached > 0 && !u.estimated)) ||
       !Number.isSafeInteger(u.input) ||
@@ -44,6 +48,8 @@ export function cacheStats(rows: readonly Usage[]) {
   }
   return {
     hits,
+    totalInput,
+    confirmed: reported && !missingInput ? percent(hits, totalInput) : "—",
     input,
     misses: input - hits,
     reported,
@@ -53,6 +59,11 @@ export function cacheStats(rows: readonly Usage[]) {
     rate: percent(hits, input),
     requestRate: percent(hitRequests, reported),
   }
+}
+
+export function visibleRate(x: ReturnType<typeof cacheStats>) {
+  if (!x.unknown) return x.rate
+  return x.confirmed === "—" ? "—" : "已确认 " + x.confirmed
 }
 
 export function modelGroups(rows: readonly Usage[]) {

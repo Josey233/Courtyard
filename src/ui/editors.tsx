@@ -199,7 +199,7 @@ function ModelFields({ ui, v, set }: { ui: UI; v: any; set: (v: any) => void }) 
               : !adapter
                 ? "这个接口和模型组合暂未适配手动标记。是否命中可在「用量」里查看。"
                 : automatic
-                  ? "自动模式只标记角色设定和已结束的对话。选原格式后仍可能命中服务端缓存。"
+                  ? "自动模式标记角色设定和可复用的历史。Astra 6.3 在历史窗口滑动后只标记固定开头，减少重复写入费。"
                   : "零散聊天用自动即可。连续长聊时可以尝试标记固定前缀。"}
         </small>
       </Fold>
@@ -819,7 +819,7 @@ export function Editor({ ui, kind, obj, close }: { ui: UI; kind: string; obj?: a
                       ])
                     : null}
                 {f("importance", "重要度 / 100", "number")}
-                {f("confidence", "可信度 / 100", "number")}
+                {f("confidence", "来源权重 / 100（影响排序）", "number")}
                 {f("valid", "启用", "bool")}
                 {f("pinned", "固定 · 相关时优先", "bool")}
                 {v.pinned && f("always", "每轮都带上这条记忆", "bool")}

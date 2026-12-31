@@ -102,7 +102,10 @@ export function developments(m: Message, r: Room, cast: Character[], reply?: Mes
       selfNames.add(match[1])
   }
   const prefixes = [...selfNames].sort((a, b) => b.length - a.length)
-  for (const raw of clauses(m.text)) {
+  // A quoted paragraph need not hide a separate first-person statement.
+  // Keep block quotes, code and multiline quotations out of local extraction.
+  const prose = m.text.replace(/```[\s\S]*?(?:```|$)|「[^」]*(?:」|$)|“[^”]*(?:”|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu, "「」")
+  for (const raw of prose.split(/\n+/).flatMap(clauses)) {
     const prefix = prefixes.find((name) => raw.startsWith(name))
     const s = (prefix ? "我" + raw.slice(prefix.length) : raw).replace(/[喵啦呀啊哦吧～~]+$/, "")
     const mood = s.match(
@@ -219,6 +222,40 @@ export function topicWords(query: string) {
           ].includes(w),
       ),
   )
+}
+// Retrieval only. Keep word boundaries when discarding conversational filler:
+// two overlapping pieces of one connective are not two independent clues.
+const segmenter = new Intl.Segmenter("zh-CN", { granularity: "word" })
+const generic = new Set(
+  "适合 专门 每天 那种 这种 那些 这些 最后 时间 用户 另外 一起 最终 不同 起来 事情 喜欢 认为 所有 正常 目前 应该 需要 地方 故事".split(" "),
+)
+export function topicClues(query: string, names: string[] = []) {
+  let text = query.toLowerCase()
+  for (const name of names) if (name) text = text.replaceAll(name.toLowerCase(), " ")
+  const clean = text.replace(
+    /[前昨今明后][天晚]|什么|之类|如果|甚至|比较|觉得|可能|一个|一种|但是|已经|怎么|是否|还有|虽然|感觉|突然|每个人?|几个|并且|以及|一点|出来|只有|直接|大部分|情况|现在|这个|那个|我们|你们|自己|特别|好像|之前|然后|刚才|这样|就是|可以|其实|或者|东西|因为|没有|时候|这么|不是|不用|一下|多少|有点|还是|大家|很多|一些|确实|似乎|我在|哈+|[的了是吗呢吧很]/gu,
+    " ",
+  )
+  const phrases = new Set<string>()
+  for (const word of clean.match(/[\p{Script=Han}]{3,}|[a-z\d_]{3,}/gu) || []) {
+    if (/^[a-z\d_]/.test(word)) phrases.add(word)
+    else for (let i = 0; i <= word.length - 3; i++) phrases.add(word.slice(i, i + 3))
+  }
+  const short = new Set<string>()
+  // A two-character word at a phrase edge can be a subject on its own.
+  // Do not count every sliding pair inside a longer phrase.
+  const subject = clean.replace(/[\s\p{P}]+/gu, " ").trim()
+  if (/^\p{Script=Han}{2}$/u.test(subject) && !generic.has(subject)) short.add(subject)
+  for (const part of segmenter.segment(clean)) {
+    if (!/^\p{Script=Han}{2}$/u.test(part.segment) || generic.has(part.segment)) continue
+    const end = part.index + part.segment.length
+    if (
+      part.index && end < clean.length &&
+      /\p{Script=Han}/u.test(clean[part.index - 1]) && /\p{Script=Han}/u.test(clean[end])
+    ) continue
+    short.add(part.segment)
+  }
+  return { phrases, short }
 }
 export function relevant(text: string, query: string) {
   const words = topicWords(query)

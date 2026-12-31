@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { cacheStats, modelGroups, modelKey, usageSince } from "../src/cacheUsage"
+import { cacheStats, modelGroups, modelKey, usageSince, visibleRate } from "../src/cacheUsage"
 import type { Usage } from "../src/types"
 
 const row = (changes: Partial<Usage> = {}) =>
@@ -46,6 +46,8 @@ test("缓存明细 · 区分按输入加权与按请求统计，不将缺失或�
     row({ units: 2 }),
   ])
   assert.deepEqual(x, {
+    totalInput: 1400,
+    confirmed: "4.3%",
     total: 6,
     reported: 2,
     unknown: 4,
@@ -59,6 +61,16 @@ test("缓存明细 · 区分按输入加权与按请求统计，不将缺失或�
   assert.equal(cacheStats([row({ cached: 1, input: 50000 })]).rate, "<0.1%")
   assert.equal(cacheStats([row({ cached: 49999, input: 50000 })]).rate, ">99.9%")
   assert.equal(cacheStats([]).rate, "—")
+})
+test("部分上报不把命中样本的比例当作整体命中率", () => {
+  const known = row({ input: 100, cached: 90 })
+  const missing = row({ input: 350, cached: 0, cacheReported: false })
+  const s = cacheStats([known, missing])
+  assert.equal(s.rate, "90.0%")
+  assert.equal(visibleRate(s), "已确认 20.0%")
+  assert.equal(s.misses, 10)
+  assert.equal(visibleRate(cacheStats([missing])), "—")
+  assert.equal(visibleRate(cacheStats([known, { ...missing, estimated: true }])), "—")
 })
 test("缓存明细 · 近七天含今天，按本地零点跨年筛选", () => {
   const now = new Date(2027, 0, 2, 23, 59)

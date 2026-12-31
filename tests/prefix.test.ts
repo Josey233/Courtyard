@@ -24,6 +24,18 @@ const prompt: Prompt = {
   ],
 }
 const body = (a = p, b = m, c = prompt) => encode(a, b, c, "聊天").body as any
+test("Astra 自动缓存只在历史窗口滑动时省去历史写入，保留消息和手动选择", () => {
+  const profile = { ...m, model: "gpt-6.3-astra" }
+  const rolling = { ...prompt, sliding: true }
+  const result = body(p, profile, rolling)
+  assert.ok(marked(result))
+  assert.deepEqual(result.input.slice(1), prompt.history)
+  assert.equal(JSON.stringify(result).split("prompt_cache_breakpoint").length - 1, 1)
+  assert.equal(result.sliding, undefined)
+  assert.ok(body(p, profile).input[1].content[0].prompt_cache_breakpoint)
+  assert.ok(body(p, { ...profile, cachePolicy: "marked" }, rolling).input[1].content[0].prompt_cache_breakpoint)
+  assert.ok(!marked(body(p, { ...profile, cachePolicy: "standard" }, rolling)))
+})
 test("Sol · 固定开发者消息、可复用的旧轮次与每轮重建的动态尾段", () => {
   const frozen = JSON.stringify(prompt)
   const a = body()

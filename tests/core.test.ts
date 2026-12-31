@@ -3,6 +3,127 @@ import { DatabaseSync } from "node:sqlite"
 import { readFileSync, writeFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { forbidsSearch, parseSources, searchKind } from "../src/search"
+import { transcript } from "../src/core/transcript"
+
+test("阅读导出范围与隐私 · 不导出范围外引文、内部字段、图片路径与搜索载荷", async (t) => {
+  const { room } = await setup(t)
+  const stub = { room: room.id, author: "", name: "我", round: "R", state: "done" as const }
+  const time = new Date(2026, 3, 2, 10).getTime()
+  const rows = [
+    { ...stub, id: "prior", text: "范围之外", time: time - 86400000 },
+    { ...stub, id: "current", reply: "prior", text: "原文\n\n```js\n  a()\n```", time,
+      model: "hidden-model", attachments: [{ kind: "image", path: "internal-path" }],
+      search: { model: "hidden-model", queries: ["internal-query"], suggestions: "<script>secret</script>",
+        links: [{ title: "网页", url: "https://example.org" }] } },
+  ]
+  const md = transcript(room, rows, { format: "md", time: true, quotes: true, scope: "recent" })
+  assert.ok(md.includes(rows[1].text))
+  assert.match(md, /2026-04-02.*\n.*\n.*10:00/)
+  assert.match(md, /\[图片\]/)
+  assert.doesNotMatch(md, /范围之外|hidden|internal|script|example.org/)
+  const text = transcript(room, rows, { format: "txt", scope: "dates", from: "2026-04-02", links: true })
+  assert.match(text, /example.org/)
+  assert.doesNotMatch(text, /范围之外|hidden|internal|script|10:00/)
+  assert.deepEqual(JSON.parse(transcript(room, rows, { format: "json", scope: "all" })).messages, rows)
+})
+
+test("常驻与话题检索独立计数，过滤账号及纯连接词，明确指代仍能找回", async (t) => {
+  const { db, sch, room, chars } = await setup(t)
+  db.configure({ recall: 1, embed: "" })
+  const add = (text: string, fixed = false) => db.put("memories", {
+    ...memoryDefaults, id: id(), room: room.id, text, pinned: fixed, always: fixed,
+    auto: !fixed, provenance: fixed ? "" : "extract", updated: Date.now(), created: Date.now(),
+  })
+  add("说话习惯", true)
+  add("共同约定", true)
+  add("我常去集市看老式风车")
+  add("如果还有什么之类的东西就好了")
+  add("我常用的账号是example_4422")
+  const recall = async (q: string) => (await sch.memory.recall({
+    room, actor: chars[0], signal: new AbortController().signal,
+  }, q, new Set())).map((x) => x.text)
+  assert.equal((await recall("如果还有什么之类的结尾呢")).length, 2)
+  assert.equal((await recall("我的账号是example_4422")).length, 2)
+  assert.ok((await recall("集市里的风车怎么样")).includes("我常去集市看老式风车"))
+  db.configure({ recall: 0 })
+  assert.deepEqual(await recall("集市里的风车怎么样"), [])
+})
+
+test("自动摘录 · 跨话题可联想独特词，对话里的普通连接词不能拉回旧事", async (t) => {
+  const { db, room, chars, sch, servers } = await setup(t)
+  db.configure({ embed: "", digest: "", autoMemory: false })
+  const put = (text: string, extra: Partial<typeof memoryDefaults> = {}) =>
+    db.put("memories", {
+      ...memoryDefaults, id: id(), created: 1, updated: 1, room: room.id,
+      text, auto: true, provenance: "extract", ...extra,
+    })
+  put("用户说过「我小时候学校的铃声是老爷爷拿木勺敲搪瓷杯。」")
+  put("用户说过「过节的时候大部分明信片都寄给外婆了。」")
+  put("用户说过「只要看当时的情况就知道了。」")
+  put("用户说过「我有一个紫色的风筝。」")
+  put("用户说过「铃声是三声口哨。」", { room: "other-room" })
+  put("用户说过「铃声是电吉他。」", { expires: 1 })
+  put("用户说过「铃声是雨滴。」", { owner: chars[1].id })
+  put("用户说过「铃声是海螺。」", { valid: false })
+  const run = async (text: string) => {
+    db.write({ id: id(), author: "", name: "用户", round: id(), room: room.id, state: "done", time: Date.now(), text })
+    const x = await buildContext(db, sch.memory, {
+      room, actor: chars[0], signal: new AbortController().signal,
+    }, db.get("profiles", "m0")!)
+    return x.facts
+  }
+  const matched = await run("想给深海列车设计一套铃声。你有什么脑洞？")
+  assert.match(matched, /木勺敲搪瓷杯/)
+  assert.doesNotMatch(matched, /口哨|电吉他|雨滴|海螺|明信片|风筝/)
+  assert.equal(await run("如果潜水站大部分灯都坏了，怎么给它临时照明？"), "")
+  assert.equal(await run("结合目前的情况，春天有什么好玩的？"), "")
+  assert.equal(await run("晚饭想吃点热乎的"), "")
+  assert.equal(servers.flatMap((s) => s.logs).length, 0)
+})
+
+test("自动回看 · 不凭偶然的几个字翻出旧话，直接引用和明确回忆仍有效", async (t) => {
+  const { db, room, run, servers, sch } = await setup(t)
+  db.configure({ autoMemory: false })
+  const original = "这是我拼出来的旧钟表，报时会跳出一只松鼠。"
+  await run(original, ["c0"])
+  const [source, reply] = db.history(room.id)
+  for (const m of [source, reply]) db.write({ ...m, time: Date.now() - 8 * 3600000 })
+  const last = () => JSON.stringify(servers[0].logs.at(-1)!.body)
+  await run("这些都是烤箱做出来的糕点，你觉得怎么样？", ["c0"])
+  assert.doesNotMatch(last(), /跳出一只松鼠/)
+  await run("还记得旧钟表吗？", ["c0"])
+  assert.match(last(), /跳出一只松鼠/)
+  await sch.run(room.id, { text: "这个呢", only: ["c0"], reply: source.id })
+  assert.match(last(), /跳出一只松鼠/)
+})
+
+test("讨论原文时优先保留长文中段，换话题后释放，预算不增加", async (t) => {
+  const { db, sch, room, chars } = await setup(t)
+  db.configure({ input: 8500, recent: 5100, memory: 512, digest: "", embed: "" })
+  const m = { ...db.get("profiles", "m0")!, context: 32768, max: 1024 }
+  const add = (text: string, author = "") => db.write({
+    room: room.id, id: id(), round: id(), author, name: author || "我", text, time: Date.now(), state: "done",
+  })
+  const source = add("木屋窗边的黑猫沿着花墙散步。".repeat(68) + "纸条编码ZK721" + "河滩上的小屋里挂着一串铜铃。".repeat(68))
+  const get = () => buildContext(db, sch.memory, {
+    room, actor: chars[0], signal: new AbortController().signal,
+  }, m)
+  for (let i = 0; i < 5; i++) {
+    add("木屋窗边的黑猫在看什么？")
+    add("我猜是河滩上的小屋，还有铜铃。".repeat(56), "c1")
+  }
+  add("黑猫沿着花墙看见的那张纸到底写着什么？")
+  const x = await get()
+  assert.ok(x.prompt.history.some((h) => h.content.includes("纸条编码ZK721")))
+  assert.ok(x.selection.some((o) => o.id === source.id && !o.clipped))
+  assert.ok(x.counts.近况 + x.counts.记忆 + x.counts.人格环境 <= 8500)
+  for (let i = 0; i < 3; i++) {
+    add("换个话题，明天准备吃什么？")
+    add("来碗小馄饨。".repeat(155), "c1")
+  }
+  add("再来点水果怎么样？")
+  assert.ok(!(await get()).prompt.history.some((h) => h.content.includes("纸条编码ZK721")))
+})
 
 test("清理 · 单条和整段删除同步到相应快照，不碰留存聊天、存档、参考图、账单和角色", async (t) => {
   const { db, api, room, run } = await setup(t)
@@ -522,8 +643,13 @@ test("02 同连接不同模型与人格；Responses 和 Compatible 非流式", a
   for (const protocol of ["compatible", "responses"] as const) {
     db.put("providers", { ...db.get("providers", "p0")!, protocol })
     for (let i = 0; i < 2; i++) db.put("profiles", { ...db.get("profiles", "m" + i)!, stream: false })
-    assert.equal((await run("@甲 发言", ["c0", "c1"])).spoken.length, 2)
-    servers[0].logs.splice(0).forEach(({ body, url }, i) => {
+    const { spoken } = await run("@甲 发言", ["c0", "c1"])
+    // A manual selection restricts membership. Check each request against the actual speaker.
+    assert.deepEqual([...spoken].sort(), ["c0", "c1"])
+    const requests = servers[0].logs.splice(0)
+    assert.equal(requests.length, spoken.length)
+    requests.forEach(({ body, url }, index) => {
+      const i = Number(spoken[index].slice(1))
       assert.equal(url, protocol === "responses" ? "/v1/responses" : "/v1/chat/completions")
       assert.equal(body.model, "model-" + i)
       assert.ok(JSON.stringify(body).includes("PERSONA-" + i))
@@ -772,6 +898,25 @@ test("09 1200 条历史 · 人格/摘要/检索/预算", async (t) => {
   await run("能不能只靠听觉辨别方向？", ["c0"])
   assert.doesNotMatch(JSON.stringify((sch.debug.get(room.id) as any).实际请求), /带上雨衣/)
 })
+test("群聊正文引用控制标记时保留原文与限定语，后两位看到完整上文", async (t) => {
+  const { db, room, servers, run } = await setup(t)
+  db.configure({ autoMemory: false, replies: 3 })
+  const answer = "可以单独发 `[[SILENT]]` 旁听。\n但这只是备选，首要目标还得问作者。"
+  servers[0].state.answer = answer
+  servers[1].state.answer = "[[HISTORY]] 在这里是文字。"
+  servers[2].state.answer = "明白了。"
+  const round = await run("@甲 @乙 @丙 聊聊你们看到的选项")
+  assert.equal(db.history(room.id)[1].text, answer)
+  assert.deepEqual(round.spoken, ["c0", "c1", "c2"])
+  for (const i of [1, 2]) {
+    const packet = JSON.stringify(servers[i].logs[0].body)
+    assert.ok(packet.includes(JSON.stringify(answer).slice(1, -1)))
+  }
+  assert.ok(JSON.stringify(servers[2].logs[0].body).includes(servers[1].state.answer))
+  servers[0].state.answer = "  [[SILENT]]\n"
+  assert.deepEqual((await run("这次呢？", ["c0"])).spoken, [])
+})
+
 test("流式聊天 · 连续正文允许超过连接时长，停住则保存半条且不补发", async (t) => {
   const { db, servers, room, run } = await setup(t)
   db.put("providers", { ...db.get("providers", "p0")!, timeout: 0.5, retries: 1 })

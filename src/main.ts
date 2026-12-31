@@ -31,6 +31,7 @@ import { readTranscript, insertTranscript, type ImportRow } from "./core/import"
 import { Service } from "./core/service"
 import { defaults, charDefaults, type Settings } from "./types"
 import { Updater } from "./core/update"
+import { transcript } from "./core/transcript"
 const updater = new Updater()
 const root = app.isPackaged ? dirname(process.execPath) : join(process.cwd(), ".work", "dev")
 const home = join(root, "数据"),
@@ -610,14 +611,19 @@ async function command(w: BrowserWindow, op: string, a: any) {
     case "restore":
       return lifecycle(() => switchData(op === "restore"))
     case "export": {
-      const data = s.exportData(a.kind, a.key)
-      const f = await dialog.showSaveDialog({
-        defaultPath: "庭院-" + stamp() + ".json",
-        filters: [{ name: "JSON", extensions: ["json"] }],
+      const room = a.kind === "room" ? db.get("rooms", a.key) : undefined
+      if (a.kind === "room" && !room) throw Error("找不到这条聊天")
+      const format = room && (a.format === "txt" || a.format === "md") ? a.format : "json"
+      const body = room
+        ? transcript(room, db.history(room.id), { ...a, format })
+        : JSON.stringify(s.exportData(a.kind, a.key), null, 2)
+      const f = await dialog.showSaveDialog(w, {
+        defaultPath: "庭院-" + stamp() + "." + format,
+        filters: [{ name: format === "md" ? "Markdown" : format.toUpperCase(), extensions: [format] }],
       })
       if (f.filePath) {
-        if (!f.filePath.toLowerCase().endsWith(".json")) throw Error("请保存为 JSON 文件")
-        writeFileSync(f.filePath, JSON.stringify(data, null, 2))
+        if (!f.filePath.toLowerCase().endsWith("." + format)) throw Error("请保存为 ." + format + " 文件")
+        writeFileSync(f.filePath, body, "utf8")
         return true
       }
       return false

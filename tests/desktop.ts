@@ -283,6 +283,9 @@ async function main() {
     servers[1].state.busyOnce = true
     const input = p.locator(".composer textarea"),
       list = p.locator(".mentionList")
+    // insert() restores the caret on the next frame. Let that finish before replacing the draft.
+    const waitForCaret = () =>
+      input.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
     await input.fill("你好世界")
     await input.press("ArrowLeft")
     await input.press("ArrowLeft")
@@ -295,22 +298,23 @@ async function main() {
     await snap("mentions")
     await input.press("Enter")
     assert.equal(await input.inputValue(), "你好@" + names[1] + " 世界")
+    await waitForCaret()
     await input.fill("＠西")
     await input.press("Tab")
     assert.equal(await input.inputValue(), "@西窗 ")
-    // Finish cursor placement before Playwright selects and replaces the previous mention.
-    await input.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+    await waitForCaret()
     await input.fill("@")
     assert.equal(await input.inputValue(), "@")
     await input.press("ArrowUp")
     assert.equal(await list.locator("[aria-selected=true] b").innerText(), "所有成员")
     await input.press("Enter")
     assert.equal(await input.inputValue(), "@所有成员 ")
+    await waitForCaret()
     await input.fill("")
+    assert.equal(await input.inputValue(), "")
     await p.getByTitle("@所有成员", { exact: true }).click()
     assert.equal(await input.inputValue(), "@所有成员 ")
-    // Finish cursor placement before Playwright selects and replaces the previous mention.
-    await input.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+    await waitForCaret()
     await input.fill("@")
     assert.equal(await input.inputValue(), "@")
     await input.press("Escape")
@@ -319,6 +323,7 @@ async function main() {
     await p.getByTitle("提到成员", { exact: true }).click()
     await list.getByRole("option").first().click()
     assert.equal(await input.inputValue(), "@" + names[0] + " ")
+    await waitForCaret()
     console.log("Mention all, keyboard, cursor, fullwidth filter and mouse OK")
     await p.locator(".composer textarea").fill("@西窗 记住我喜欢红茶，周末喝点什么？")
     await p.locator(".composer textarea").press("Enter")
@@ -689,6 +694,22 @@ async function main() {
         })
       }
       console.log("Long message, code scroll, draft refresh and inline, zoom, message copy OK")
+      const exportFile = join(test, "reading.md")
+      await app.evaluate(({ dialog }, filePath) => {
+        const original = dialog.showSaveDialog
+        dialog.showSaveDialog = async () => {
+          dialog.showSaveDialog = original
+          return { canceled: false, filePath }
+        }
+      }, exportFile)
+      await p.getByTitle("导出聊天", { exact: true }).click()
+      assert.equal(await label("文件格式").inputValue(), "md")
+      await snap("export")
+      await button("另存为")
+      await p.getByText("聊天已导出", { exact: true }).waitFor()
+      const reading = readFileSync(exportFile, "utf8")
+      assert.ok(reading.includes(full))
+      assert.doesNotMatch(reading, /"firstMs"|"suggestions"|"hosted"|fake-ui-secret/)
       privacyBackup = (await cmd("backup")).value
       await p.locator(".roomRow.selected").click({ button: "right" })
       await p.getByRole("menuitem", { name: "彻底删除" }).click()

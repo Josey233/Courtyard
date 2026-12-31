@@ -2,7 +2,7 @@
 
 庭院是一款 Windows 桌面 AI 聊天软件。你可以给每个角色单独选模型，把他们放进同一个群，长期聊天，也可以和其中一位私聊。
 
-[下载 Windows x64 便携版](https://github.com/Josey233/Courtyard/releases/latest) · [使用手册](docs/GUIDE.md) · [1.4.7 更新说明](CHANGELOG.md)
+[下载 Windows x64 便携版](https://github.com/Josey233/Courtyard/releases/latest) · [使用手册](docs/GUIDE.md) · [1.4.8 更新说明](CHANGELOG.md)
 
 ## 庭院和酒馆类工具有什么区别？
 
@@ -31,7 +31,7 @@
 
 ## 安装与连接
 
-下载 [Courtyard-1.4.7-win-x64.zip](https://github.com/Josey233/Courtyard/releases/download/v1.4.7/Courtyard-1.4.7-win-x64.zip)，解压到有写入权限的目录，运行 `庭院.exe`。已有版本可以在启动器或「设置」里点「检查更新」。
+在[发布页](https://github.com/Josey233/Courtyard/releases/latest)下载 Windows x64 便携包，解压到有写入权限的目录，运行 `庭院.exe`。已有版本可以在启动器或「设置」里点「检查更新」。
 
 首次使用需要自行准备模型接口。在「连接」中配置服务商和模型，测试通过后在「角色」中创建成员，再到「聊天」新建会话。支持云端接口，也可接入 Ollama、LM Studio 等本地服务。下载包不含模型、账号或预设的私人角色资料。
 

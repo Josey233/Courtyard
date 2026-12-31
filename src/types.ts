@@ -263,7 +263,7 @@ export type Round = {
   errors: string[]
 }
 export type Line = { image?: string; role: "assistant" | "user"; content: string }
-export type Prompt = { web?: boolean; system: string; history: Line[]; stable?: number }
+export type Prompt = { web?: boolean; system: string; history: Line[]; stable?: number; sliding?: boolean }
 export type Records = {
   providers: Provider
   profiles: Profile

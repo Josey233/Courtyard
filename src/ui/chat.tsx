@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import Markdown from "react-markdown"
 import { RichBlock, Evidence, sourceLink } from "./rich"
 import gfm from "remark-gfm"
@@ -49,6 +50,7 @@ import {
 import type { Room, Retained, Memory, Character, Message, Round, WaitClock } from "../types"
 import { RoomMedia, MediaImage, MediaStatus } from "./mediaUI"
 import { rolesInStory } from "../types"
+import type { ExportOptions } from "../core/transcript"
 import { Banner, RoomCover, DecorPicker, sceneOf, Postcard, roomArt, Watermark } from "./art"
 import { Charm, Face } from "./portraits"
 import { MessageTools, Receipt, Slots, day } from "./comfort"
@@ -775,6 +777,50 @@ function Director({ r, ui, busy }: { r: Room; ui: UI; busy: boolean }) {
     </section>
   )
 }
+function ExportChat({ room, close }: { room: string; close: () => void }) {
+  const [o, set] = useState<ExportOptions>({ format: "md", scope: "all", time: true })
+  return (
+    <Modal title="导出聊天" close={close} label="另存为" save={async () => {
+      if (await call("export", { kind: "room", key: room, ...o })) {
+        // Toast targets the open dialog. Unmount it before choosing the destination.
+        flushSync(close)
+        toast("聊天已导出")
+      }
+    }}>
+      <div className="grid">
+        <label>文件格式
+          <select value={o.format} onChange={(e) => set({ ...o, format: e.target.value as ExportOptions["format"] })}>
+            <option value="md">Markdown</option>
+            <option value="txt">纯文本 TXT</option>
+            <option value="json">原始 JSON</option>
+          </select>
+        </label>
+        <label>导出范围
+          <select value={o.scope} onChange={(e) => set({ ...o, scope: e.target.value as ExportOptions["scope"] })}>
+            <option value="all">整个聊天</option>
+            <option value="recent">最近一段（间隔 30 分钟分段）</option>
+            <option value="dates">指定日期</option>
+          </select>
+        </label>
+        {o.scope === "dates" && <>
+          <label>开始日期<input type="date" value={o.from || ""} onChange={(e) => set({ ...o, from: e.target.value })} /></label>
+          <label>结束日期<input type="date" value={o.to || ""} onChange={(e) => set({ ...o, to: e.target.value })} /></label>
+        </>}
+        {o.format === "json" ? (
+          <small className="full">包含房间信息、消息标识和联网记录，适合存档。图片只保留引用。</small>
+        ) : <>
+          {([["time", "日期和时间"], ["model", "模型名称"], ["quotes", "引用摘要"], ["links", "附上网页来源"]] as const)
+            .map(([key, label]) => (
+              <label className="toggle" key={key}>{label}
+                <input type="checkbox" checked={!!o[key]} onChange={(e) => set({ ...o, [key]: e.target.checked })} />
+              </label>
+            ))}
+          <small className="full">保留消息原文，图片仅显示占位符。分享前请检查正文中的私人信息。</small>
+        </>}
+      </div>
+    </Modal>
+  )
+}
 function Conversation({ ui, r }: { ui: UI; r: Room }) {
   const view = ui.data.views[r.id]
   const [firstUnread] = useState(view?.first)
@@ -1172,7 +1218,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
           <button onClick={() => menu("查找消息")} title="查找消息 Ctrl+F">
             <Search />
           </button>
-          <button onClick={() => call("export", { kind: "room", key: r.id })} title="导出聊天">
+          <button onClick={() => menu("导出聊天")} title="导出聊天">
             <FileDown />
           </button>
           <button title="成员与设置" onClick={() => panel(!members)}>
@@ -1563,7 +1609,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
         </aside>
       )}
       {receipt && <Receipt message={receipt} close={() => showReceipt(undefined)} />}
-      {popup && (
+      {popup === "导出聊天" ? <ExportChat room={r.id} close={close} /> : popup && (
         <Modal title={popup} close={close} save={popup === "本回合设置" ? close : undefined} label="应用">
           {popup === "情景模拟" ? (
             <div className="storyPanel">

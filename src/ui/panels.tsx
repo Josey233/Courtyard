@@ -40,7 +40,7 @@ import {
   type Item,
   Frame,
 } from "./kit"
-import { cacheDetails, cacheNote, cacheStats, modelGroups, modelKey, usageSince } from "../cacheUsage"
+import { cacheDetails, cacheNote, cacheStats, modelGroups, modelKey, usageSince, visibleRate } from "../cacheUsage"
 import { isDynamic } from "../types"
 import type { Memory, Settings, Usage, Snapshot, Message } from "../types"
 import { Banner, SceneOptions } from "./art"
@@ -391,7 +391,8 @@ export function SettingsPage({ ui }: { ui: UI }) {
           {f("extract", "记忆提取模型", models)}
           {f("digest", "历史摘要模型", models)}
           {f("embed", "Embedding 模型", models)}
-          {f("recall", "检索条数", "number")}
+          {f("recall", "按话题检索条数", "number")}
+          <small className="full">每轮带上的固定记忆不占检索条数，仍共用记忆预算。设为 0 关闭记忆检索。</small>
         </Fold>
         <Fold name="上下文与调试">
           {f("contextMode", "上下文模式", opts("日常", "经济", "长上下文"))}
@@ -448,9 +449,12 @@ export function SettingsPage({ ui }: { ui: UI }) {
           <Trash2 />
           一键清理已删内容
         </button>
-        <button className="outline" onClick={() => call("export", { kind: "all" })}>
+        <button className="outline" onClick={() => {
+          if (confirm("将导出所有聊天、私聊、完整角色卡和记忆，文件包含私人信息。确认继续？"))
+            call("export", { kind: "all" })
+        }}>
           <FileDown />
-          导出全部聊天与记忆
+          导出全部聊天、角色卡与记忆
         </button>
       </div>
       <p>迁移会保留旧资料。JSON 导出含私聊原文，请妥善保存。</p>
@@ -624,7 +628,7 @@ export function Memories({ ui }: { ui: UI }) {
               {states && m.people[0] ? " · 对" + nameOf(m.people[0]) : ""}
               {states && !m.auto ? " · 手动修订" : ""}
               {m.pinned && m.always ? " · 每轮带上" : ""}
-              {!states && m.auto ? " · 可信度 " + m.confidence + "%" : ""}
+              {!states && m.auto ? (m.provenance === "extract" ? " · 原话摘录" : " · 自动记录") : ""}
               {m.expires ? (m.expires <= Date.now() ? " · 已过期" : " · 到期 " + date(m.expires)) : ""}
               {m.owner ? " · " + (ui.data.characters.find((c) => c.id === m.owner)?.name || "指定角色") : ""}
             </p>
@@ -693,19 +697,20 @@ function CacheReport({
     <section className="cacheReport" aria-label="聊天缓存分析">
       <div className="cacheMetrics">
         <div>
-          <small>聊天缓存命中率</small>
-          <strong>{c.rate}</strong>
-          {c.input > 0 && <progress aria-label="输入命中比例" value={c.hits} max={c.input} />}
+          <small>聊天缓存命中率{c.unknown ? " · 数据不全" : ""}</small>
+          <strong>{visibleRate(c)}</strong>
+          {c.unknown > 0 && c.reported > 0 && <small>仅已上报样本 {c.rate}</small>}
+          {c.confirmed !== "—" && <progress aria-label="已确认命中占比" value={c.hits} max={c.totalInput} />}
         </div>
         <div>
-          <small>命中 / 未命中 tokens</small>
+          <small>已确认命中 / 未命中 tokens</small>
           <strong>
             {fmt(c.hits)} / {fmt(c.misses)}
           </strong>
           <small>可统计输入 {fmt(c.input)}</small>
         </div>
         <div>
-          <small>有命中的请求</small>
+          <small>已上报中有命中的请求</small>
           <strong>{c.requestRate}</strong>
           <small>
             {c.hitRequests} / {c.reported} 次已上报
@@ -750,7 +755,7 @@ function CacheReport({
       {c.unknown > 0 && (
         <p className="cacheNote">
           {c.reported
-            ? "部分请求缺少数据，比例只代表已上报的请求。"
+            ? "部分请求未上报缓存。「已确认」只计算能确定的命中量占全部输入的比例。缺失部分不计入未命中，输入量也不完整时显示横线。"
             : "这些聊天没有可用的缓存回报，暂时无法判断命中率。"}
         </p>
       )}
@@ -788,9 +793,9 @@ function CacheReport({
                       </button>
                     </td>
                     <td>
-                      <b>{x.rate}</b>
-                      {x.input > 0 && (
-                        <progress aria-label={model + " 输入命中比例"} max={x.input} value={x.hits} />
+                      <b>{visibleRate(x)}</b>
+                      {x.confirmed !== "—" && (
+                        <progress aria-label={model + " 输入命中比例"} max={x.totalInput} value={x.hits} />
                       )}
                     </td>
                     <td>{x.reported ? x.hits.toLocaleString() : "—"}</td>
@@ -812,7 +817,7 @@ function CacheReport({
           只统计成功的聊天请求，按实际调用的模型归类。临时切到备用模型的回复算在备用模型名下。下方用量明细默认还包括测试、重试和辅助任务。
         </p>
         <p>
-          输入命中率 = 读到缓存的输入 tokens ÷ 已上报缓存数据的输入 tokens。比如输入 1,000，命中
+          完整上报时，输入命中率 = 读到缓存的输入 tokens ÷ 全部输入 tokens。比如输入 1,000，命中
           600，命中率就是 60%。输出、推理和写入缓存都不算命中。命中率不等于费用折扣。
         </p>
         <p>有命中的请求 = 读到过缓存的请求数 ÷ 已上报请求数。只命中一小段也算一次，所以这个比例可能很高。</p>
@@ -830,8 +835,8 @@ function CacheReport({
 function CacheCell({ rows }: { rows: Usage[] }) {
   const x = cacheStats(rows)
   return (
-    <td title={"已上报 " + x.reported + " / " + x.total + " 次，按输入量加权"}>
-      {x.reported ? x.hits.toLocaleString() + " / " + x.rate : "—"}
+    <td title={"已上报 " + x.reported + " / " + x.total + " 次，已上报部分命中率 " + x.rate}>
+      {x.reported ? x.hits.toLocaleString() + " / " + visibleRate(x) : "—"}
     </td>
   )
 }
@@ -879,7 +884,9 @@ export function UsagePage({ ui }: { ui: UI }) {
   }
   const sum = (a: Usage[], k: "input" | "output" | "cached" | "reasoning" | "latency" | "first" | "cost") =>
     a.reduce((n, u) => n + u[k], 0)
-  const cost = (a: Usage[]) => sum(a, "cost").toFixed(6) + (a.some((u) => u.unknown) ? " *" : "")
+  const cost = (a: Usage[]) => a.length && a.every((u) => u.unknown)
+    ? "未计价"
+    : sum(a, "cost").toFixed(6) + (a.some((u) => u.unknown) ? " *" : "")
   return (
     <div className="page usagePage">
       <Header title="用量" desc="已删除的连接不再显示。实际发生过的请求仍计入预算。">

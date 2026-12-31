@@ -1,8 +1,14 @@
 import { Store, id, terms, tokens } from "./db"
 import { Gateway, type Context } from "./gateway"
-import { developments, keyText, topicWords, userNotes, type Note, day } from "./dynamics"
+import { developments, keyText, topicClues, topicWords, userNotes, type Note, day } from "./dynamics"
 import { isDynamic, memoryDefaults, type Memory, type Message, type Room, type Character } from "../types"
+// Never offer credentials or account identifiers to the optional extractor.
+// Old private notes stay visible to their owner, without automatic recall.
+function privateText(text: string) {
+  return /(?:sk-[\w-]{4,}|api.?key|密码|密钥|令牌|bearer\s|账[号户]|帐号|用户名|登录名|注册名|邮箱|手机号|(?:网站|平台)注册|[\w.+-]+@[\w.-]+\.\w+|(?:^|\D)1[3-9]\d{9}(?!\d))/i.test(text)
+}
 export function allowed(m: Memory, r: Room, c: Character) {
+  if (m.auto && privateText(m.text)) return false
   if ((m.expires && m.expires <= Date.now()) || !m.valid || m.truth === "已过时") return false
   if (r.story || !r.members.includes(c.id)) return false
   if (isDynamic(m))
@@ -49,6 +55,7 @@ function cosine(x: number[], y: number[]) {
 // A model can select a passage, but cannot rewrite it or assign its author.
 // Mask quotes before selection so that repeating someone's words isn't an endorsement.
 function evidence(m: Message) {
+  if (privateText(m.text)) return ""
   return m.text
     .slice(0, 800)
     .replace(
@@ -63,6 +70,7 @@ export class MemoryEngine {
     public api: Gateway,
   ) {}
   save(room: Room, msg: Message, n: Note, provenance = "") {
+    if (privateText(msg.text) || privateText(n.text)) return
     const owner = msg.author || (room.kind === "private" ? room.members[0] : "")
     const now = Date.now(),
       time = msg.time || now
@@ -156,13 +164,12 @@ export class MemoryEngine {
     const reject = new Set<string>()
     const semanticRows: { msg: Message; kind: string; quote: string; slot: string; peer?: string }[] = []
     let usedSemantic = false
-    const sensitive = /(?:sk-[\w-]{4,}|api.?key|密码|密钥|令牌|bearer\s)/i
     const profile =
       r.kind === "private" && this.db.get("characters", r.members[0])?.isolatedPrivate
         ? undefined
         : this.db.get("profiles", s.extract)
     if (profile) {
-      const recentRows = rows.slice(-16)
+      const recentRows = rows.slice(-16).filter((m) => !privateText(m.text))
       const userRows = recentRows.filter((m) => !m.author)
       const candidates = userRows
         .flatMap((m) => userNotes(m.text).map((n) => ({ m, n })))
@@ -206,14 +213,14 @@ export class MemoryEngine {
         try {
           const output = await this.api.call({ ...profile, stream: false }, c, "提取", {
             system:
-              '只选今后值得记住的原话，返回 JSON 数组，最多三条，无则 []。格式 {"source":1,"kind":"用户偏好"|"临时情景"|"共同经历"|"庭院文化"|"角色印象","quote":"该条中连续完整的原句，80字以内","peer":"印象对象的名字","slot":"可选"}。前四类只摘用户亲口确认的事，偏好须长期有效。角色印象只摘角色本人明确评价另一成员的原句，含对方名字。略过玩笑、转述、推测、表演和隐私。source 填原消息序号，不要改写。',
+              '只选换个话题、过一段时间仍值得记住的原话，返回 JSON 数组，最多三条，无则 []。格式 {"source":1,"kind":"用户偏好"|"临时情景"|"共同经历"|"庭院文化"|"角色印象","quote":"该条中连续完整的原句，80字以内","peer":"印象对象的名字","slot":"可选"}。前四类只摘用户亲口确认的事。偏好指稳定习惯和明确的长期取向。作品内容、假设中的身份、分工和创作方案只属于当前话题，确需续聊可选临时情景。角色印象只摘角色本人明确评价另一成员的原句，含对方名字。略过玩笑、转述、推测和个人标识。source 填原消息序号，不要改写。',
             history: [{ role: "user", content: JSON.stringify(transcript) }],
           })
           c.signal.throwIfAborted()
           const cleaned = output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")
           const parsed = JSON.parse(cleaned)
           if (!Array.isArray(parsed)) throw Error("提取格式错误")
-          if (parsed.every((i) => Number.isInteger(i) && candidates[i])) {
+          if (parsed.length && parsed.every((i) => Number.isInteger(i) && candidates[i])) {
             candidates.forEach(({ m, n }, i) => {
               if (!parsed.includes(i)) reject.add(m.id + "\n" + n.text)
             })
@@ -229,13 +236,13 @@ export class MemoryEngine {
               if (!msg || !!msg.author !== (kind === "角色印象") || !quote || quote.length > 80) continue
               if (msg.author && !r.members.includes(msg.author)) continue
               if (
-                sensitive.test(quote) ||
+                privateText(quote) ||
                 !transcript[item.source - 1].text.includes(quote) ||
                 !msg.text.includes(quote)
               )
                 continue
               const slot = typeof item.slot === "string" ? item.slot.trim().slice(0, 24) : ""
-              if (sensitive.test(slot) || (item.peer != null && typeof item.peer !== "string")) continue
+              if (privateText(slot) || (item.peer != null && typeof item.peer !== "string")) continue
               semanticRows.push({ msg, kind, quote, slot, peer: item.peer })
             }
             usedSemantic = true
@@ -330,9 +337,14 @@ export class MemoryEngine {
     speakers: string[] = [],
     cut?: { time: number; ids: Set<string> },
     closedAt?: number,
+    previous = "",
   ) {
-    const s = this.db.settings,
-      hit = this.db.matches(query)
+    const s = this.db.settings
+    if (!s.recall) return []
+    // A pasted document contains many incidental matches. Use its framing text
+    // to recall personal notes. The original itself stays in the conversation.
+    if (query.length > 1200) query = query.slice(0, 180) + " " + query.slice(-180)
+    const hit = this.db.matches(query)
     const candidates = this.db
       .all("memories")
       .filter(
@@ -391,14 +403,32 @@ export class MemoryEngine {
     const words = topicWords(query)
     // A name in a new group question is weak evidence for an unrelated
     // episode about a member. Keep names for actual relationship memories.
-    const names = new Set(ctx.room!.members.map((k) => this.db.get("characters", k)?.name.toLowerCase()))
+    const names = ctx.room!.members.map((k) => this.db.get("characters", k)?.name.toLowerCase() || "")
+    const { phrases, short } = topicClues(query, names)
+    // The preceding user turn may corroborate a weak match, never start a lookup.
+    const prior = topicClues(previous, names).short
     const frequency = new Map<string, number>()
     const matches = new Map<string, string[]>()
+    let hasPhrase = false
     for (const m of candidates) {
-      const shared = terms(m.text)
-        .split(" ")
-        .filter((w) => words.has(w) && !(m.kind === "临时情景" && m.auto && !m.pinned && names.has(w)))
+      const parts = terms(m.text).split(" ")
+      let shared: string[]
+      if (m.provenance === "extract" && !m.pinned) {
+        const text = m.text.toLowerCase()
+        shared = [...phrases].filter((w) => /^[a-z\d_]/.test(w) ? parts.includes(w) : text.includes(w))
+        if (shared.length) hasPhrase = true
+        shared.push(...parts.filter((w) => short.has(w)))
+        if (shared.length === 1 && shared[0].length === 2) {
+          const extra = parts.find((w) => w !== shared[0] && prior.has(w))
+          if (extra) shared.push(extra)
+        }
+      } else {
+        shared = parts.filter(
+          (w) => words.has(w) && !(m.kind === "临时情景" && m.auto && !m.pinned && names.includes(w)),
+        )
+      }
       matches.set(m.id, shared)
+      if (m.pinned && m.always) continue
       for (const w of shared) frequency.set(w, (frequency.get(w) || 0) + 1)
     }
     const rank = (m: Memory) =>
@@ -423,7 +453,7 @@ export class MemoryEngine {
         .filter((m) => m.kind === "临时情景" && now - m.updated <= 2 * day)
         .sort((a, b) => b.updated - a.updated)[0]
     const chosen = new Set<string>()
-    let states = 0
+    let states = 0, retrieved = 0
     return candidates
       .filter((m) => {
         // Pinning protects a fact from replacement and raises its rank.
@@ -431,15 +461,14 @@ export class MemoryEngine {
         if (m.pinned && m.always) return true
         if (m === episode) return true
         const shared = matches.get(m.id)!
+        // A short subject can bridge topics when it points to a single note.
+        // Prefer a direct phrase over competing loose associations.
+        const allowSingle = m.pinned || (m.provenance === "extract"
+          ? !hasPhrase && short.size <= 5
+          : !m.slot?.startsWith("state:印象:"))
         const related =
-          shared.length > 1 ||
-          shared.some(
-            (w) =>
-              words.size <= 5 ||
-              w.length > 2 ||
-              (frequency.get(w) === 1 &&
-                (m.pinned || (m.provenance !== "extract" && !m.slot?.startsWith("state:印象:")))),
-          ) ||
+          shared.length >= (m.provenance === "extract" && words.size > 100 ? 4 : 2) ||
+          shared.some((w) => words.size <= 5 || w.length > 2 || (allowSingle && frequency.get(w) === 1)) ||
           (factor.get(m.id) || 0) > 0.62
         if (isDynamic(m))
           return (
@@ -460,9 +489,9 @@ export class MemoryEngine {
         const key = m.kind + ":" + m.people.join(",") + ":" + keyText(m.text)
         if (chosen.has(key)) return false
         if (isDynamic(m) && !m.pinned && states++ >= 3) return false
+        if (!(m.pinned && m.always) && retrieved++ >= s.recall) return false
         chosen.add(key)
         return true
       })
-      .slice(0, s.recall)
   }
 }

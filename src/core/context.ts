@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { allowsSearch } from "../search"
 import { isDynamic } from "../types"
 import { conversationHints } from "./comfort"
-import { endsBanter } from "./dynamics"
+import { endsBanter, topicClues } from "./dynamics"
 import { tokens, Store } from "./db"
 import { inStory, scenePrompt, witnesses } from "./story"
 import { MemoryEngine } from "./memory"
@@ -75,7 +75,7 @@ function identity(c: Character, story: boolean) {
   lines.push(
     story
       ? "\n只输出你自己的发言与动作，不要替别人发言，也不要加名字前缀或标签。"
-      : "\n跟熟人发消息，直接说自己的话，不加署名。现实中的共同经历要有来处。一起玩虚构情景时，用户已做的事算数。你可以当场做完、看到结果。沿用已经发生的变化，猜想仍是猜想。",
+      : "\n跟熟人发消息，直接说自己的话，不加署名。现实中的共同经历要有来处。一起即兴玩时，承接已经发生的事和用户做出的选择。你可以直接行动，发现结果，给彼此留下发挥的余地。",
   )
   return lines.join("\n")
 }
@@ -101,17 +101,47 @@ function previousTopic(earlier: Message[], query: string, origin = false) {
     earlier.some((x) => !x.author && x.text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === normalized)
   )
     return
-  const grams = new Set<string>()
-  for (const word of query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []) {
-    for (let i = 0; i <= word.length - 3; i++) grams.add(word.slice(i, i + 3))
-  }
-  if (!grams.size) return
+  const { phrases } = topicClues(query.length > 1200 ? query.slice(0, 180) + " " + query.slice(-180) : query)
+  const explicit = origin || recallsEarlier.test(query)
+  // A casual phrase buried in a pasted text is weak evidence for replaying a whole old turn.
+  const long = phrases.size > 100
+  if (!phrases.size) return
   const matches = (row: Message) => {
     const body = row.text.toLowerCase()
-    for (let i = 0; i <= body.length - 3; i++) if (grams.has(body.slice(i, i + 3))) return true
+    let hits = 0
+    for (const phrase of phrases) {
+      if (!body.includes(phrase)) continue
+      const latin = /^[a-z\d_]/.test(phrase)
+      if (latin && !body.match(/[a-z\d_]+/g)?.includes(phrase)) continue
+      if (!long && (explicit || latin || normalized.length <= 5)) return true
+      if (++hits >= (long ? 3 : 2)) return true
+    }
     return false
   }
   return origin ? earlier.find((row) => !row.author && matches(row)) : earlier.findLast(matches)
+}
+// Prefer the user's source material over another retelling when the discussion
+// still shares concrete passages with it. Never reach through an idle gap.
+function sourceMaterial(rows: Message[], question: Message, quote?: Message) {
+  if (quote) return !quote.author && quote.text.length >= 1200 ? quote : undefined
+  const asks = rows.filter((x) => !x.author && x !== question).slice(-8)
+  const source = asks.findLast((x) => x.text.length >= 1200)
+  if (!source || source === asks.at(-1)) return source
+  // Index recent wording once so two large, unrelated texts don't require
+  // a full scan of the document for every fragment in the replies.
+  const grams = new Set<string>()
+  for (const x of rows.slice(-3)) {
+    if (x === source) continue
+    for (const part of x.text.toLowerCase().match(/[\p{L}\p{N}_]{3,}/gu) || []) {
+      for (let i = 0; i <= part.length - 3; i++) grams.add(part.slice(i, i + 3))
+    }
+  }
+  if (grams.size < 3) return
+  const body = source.text.toLowerCase()
+  let shared = 0
+  for (let i = 0; i <= body.length - 3; i++) {
+    if (grams.delete(body.slice(i, i + 3)) && ++shared === 3) return source
+  }
 }
 function trim(text: string, max: number) {
   if (max <= 0) return ""
@@ -165,7 +195,7 @@ export async function context(
   let turnInfo = [
     r.story ? "" : localClock(now),
     !r.story && !ctx.noSearch && allowsSearch(s, c.id, db.get("providers", m.provider))
-      ? "工具范围：默认直接聊天。只有这次问题需要核实外部公开事实时才用 web_search；庭院私事、人设和玩笑留在聊天里。"
+      ? "工具范围：需要核对影响回答的公开事实时可以用 web_search。闲聊和想象通常用现有对话就够了。搜索词会发到外部，别带上私人信息或截图里的个人资料。"
       : "",
     !ctx.addressed && c.silent && r.kind === "group" ? "想旁听可单独发 [[SILENT]]。" : "",
     ctx.game ? "约好的游戏，第" + ctx.game.index + "/" + ctx.game.total + "轮。" : "",
@@ -248,7 +278,7 @@ export async function context(
     const active = rows.slice(split)
     linked =
       earlier.find((x) => x.id === question?.reply || x.id === ctx.target) ??
-      previousTopic(earlier, question?.text || "")
+      previousTopic(recall ? earlier : earlier.filter((x) => !x.author), question?.text || "")
     if (!linked && (!ctx.round || ctx.round.requests + 1 < (ctx.round.requestCap || s.requests))) {
       folded = split
       rows = active
@@ -421,7 +451,7 @@ export async function context(
   // Reserve space for the initiating user and latest exchange before filling backwards.
   const tail = latest?.author === c.id || !latest ? 34 : 0
   const usable = room - tail
-  const userCap = userNow === latest ? usable : Math.max(100, Math.floor(usable * 0.45))
+  const userCap = userNow === latest ? usable : Math.max(100, Math.floor(usable * (casual && !ctx.game ? 0.6 : 0.45)))
   take(userNow, userCap)
   if (userNow && !selected.has(userNow.id)) throw Error("本轮问题超出可用空间，请增加输入预算")
   const previous = rows.filter((x) => x.round !== turn && x !== userNow)
@@ -440,7 +470,14 @@ export async function context(
     const left = usable - recent - reservePrevious
     take(x, left / Math.min(4, handoffs.length - i))
   }
-  const ceiling = Math.min(usable, recent + priorBudget)
+  const reserve = s.recall && s.memory && !r.story
+    ? Math.min(s.memory, 512, Math.max(0, usable - recent - 1200))
+    : 0
+  const ceiling = Math.min(usable - reserve, recent + priorBudget)
+  if (casual && userNow && !ctx.game && userNow.text.length < 1200) {
+    const source = sourceMaterial(rows.slice(activeStart(rows)), userNow, quoteOf || undefined)
+    if (source && source !== userNow) take(source, (ceiling - recent) * 0.76)
+  }
   const rule = ctx.game && byId.get(ctx.game.rule)
   const priority = [quoteOf, rule, focus, linked, lastOther, stance, priorAsk].filter(
     (x): x is Message => !!x && typeof x !== "string" && !selected.has(x.id),
@@ -537,6 +574,7 @@ export async function context(
       current.map((x) => x.author),
       before ? { time: db.message(before)!.time, ids: new Set(eligible.map((x) => x.id)) } : undefined,
       closed >= 0 && !recall ? eligible[closed].time : undefined,
+      casual && priorAsk && seen.has(priorAsk.id) ? priorAsk.text.slice(-180) : "",
     )
     for (const x of matches) {
       const peer = isDynamic(x) && x.people[0] ? db.get("characters", x.people[0])?.name : ""
@@ -622,7 +660,8 @@ export async function context(
     ? base + `\n（群内有重名成员，你是 ${displayName(c.id, c.name)}。）`
     : base
   // Only describe the boundary. Selection, turn metadata, and the messages themselves stay intact.
-  const prompt = { system, history, ...(casual ? { stable: Math.min(insertAt, history.length - 1) } : {}) }
+  const sliding = mayHaveOlder || clipped.length > 0 || fullCount > seen.size
+  const prompt = { system, history, ...(casual ? { stable: Math.min(insertAt, history.length - 1), sliding } : {}) }
   return {
     prompt,
     base: system,

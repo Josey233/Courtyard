@@ -213,12 +213,11 @@ function escapeRegExp(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 function visible(text: string, others: string[], selfName = "") {
-  const s = text.trimStart()
-  if (!s || silent.startsWith(s) || s.startsWith(silent) || lookBack.startsWith(s) || s.startsWith(lookBack))
-    return ""
-  let value = text
-    .split(silent)[0]
-    .replace(/^\s*\[(?:本人|群聊成员|回应对象|本轮用户|用户|GM 旁白)[^\]]*\]\s*/u, "")
+  // Hide a standalone control response (including its streaming prefix).
+  // A mention in ordinary prose or code is part of the message.
+  const s = text.trim()
+  if (!s || silent.startsWith(s) || lookBack.startsWith(s)) return ""
+  let value = text.replace(/^\s*\[(?:本人|群聊成员|回应对象|本轮用户|用户|GM 旁白)[^\]]*\]\s*/u, "")
   if (selfName) {
     value = value.replace(new RegExp("^\\s*" + escapeRegExp(selfName) + "[：:]\\s*"), "")
   }
@@ -227,7 +226,7 @@ function visible(text: string, others: string[], selfName = "") {
       if (value.trimStart().startsWith(name + colon)) return ""
       value = value.split("\n" + name + colon)[0]
     }
-  return value.replace(/\[{1,2}(?:S(?:I(?:L(?:E(?:N(?:T\]?)?)?)?)?)?)?$/, "")
+  return value
 }
 export class Scheduler {
   live = new Map<string, Live>()

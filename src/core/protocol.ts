@@ -197,7 +197,11 @@ export function encode(p: Provider, m: Profile, t: Prompt, job: Job) {
     const ends = history.flatMap((line, i) =>
       i < t.stable! && line.role === "user" && line.content ? [i] : [],
     )
-    const selected = new Set(ends.slice(adapter === "openai" ? -3 : -1))
+    // A moving window invalidates every history breakpoint after its first changed line.
+    // Keep the stable developer block cacheable without paying to rewrite the tail.
+    const rollingAstra = adapter === "openai" && t.sliding && m.cachePolicy !== "marked" &&
+      /^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model.trim())
+    const selected = new Set(rollingAstra ? [] : ends.slice(adapter === "openai" ? -3 : -1))
     const mark = (text: string) => [
       { type: r ? "input_text" : "text", text, prompt_cache_breakpoint: { mode: "explicit" } },
     ]
