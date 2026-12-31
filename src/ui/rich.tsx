@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 import { Charm } from "./portraits"
 import type { SearchInfo } from "../types"
-import { call, Modal, toast } from "./kit"
+import { call, Modal } from "./kit"
 import { searchURL } from "../search"
 
 // Keep Google's own suggestion styling isolated. Rebuild only inert text,
@@ -289,6 +289,28 @@ function highlight(code: string) {
       ),
     )
 }
+function CopyCode({ code }: { code: string }) {
+  const [status, setStatus] = useState("")
+  React.useEffect(() => {
+    if (!status) return
+    const timer = window.setTimeout(() => setStatus(""), 1600)
+    return () => window.clearTimeout(timer)
+  }, [status])
+  const copy = async () => {
+    try {
+      await call("copyText", code)
+      setStatus("已复制")
+    } catch {
+      setStatus("复制失败")
+    }
+  }
+  return (
+    <button title="复制代码" onClick={copy} aria-live="polite">
+      {status === "已复制" ? <Check /> : <Copy />}
+      {status || "复制"}
+    </button>
+  )
+}
 export function RichBlock({ children, ready }: { children: React.ReactNode; ready: boolean }) {
   const first = React.Children.toArray(children)[0]
   const el = React.isValidElement<{ className?: string; children?: React.ReactNode }>(first)
@@ -310,7 +332,6 @@ export function RichBlock({ children, ready }: { children: React.ReactNode; read
     [ready, lang, code],
   )
   const preview = svg ? <img alt="SVG 预览" src={svg} /> : map ? <Tree node={map} /> : null
-  const [copied, copy] = useState(false)
   const label = map
     ? "思维导图"
     : svg
@@ -349,25 +370,12 @@ export function RichBlock({ children, ready }: { children: React.ReactNode; read
         <button title="放大查看" onClick={() => show(true)}>
           <Maximize2 />
         </button>
-        <button
-          title="复制代码"
-          onClick={() =>
-            navigator.clipboard
-              .writeText(code)
-              .then(() => {
-                copy(true)
-                setTimeout(() => copy(false), 1600)
-              })
-              .catch(() => toast("复制失败，请手动选择"))
-          }
-        >
-          {copied ? <Check /> : <Copy />}
-        </button>
+        <CopyCode code={code} />
       </div>
       {preview && !raw ? (
         <div className="diagram">{preview}</div>
       ) : (
-        <pre className="listing">
+        <pre className="listing" tabIndex={0}>
           <code>
             {lines.length > 1 && lines.length <= 1500 && code.length <= 45000
               ? lines.map((line, i) => (
@@ -381,11 +389,11 @@ export function RichBlock({ children, ready }: { children: React.ReactNode; read
         </pre>
       )}
       {large && (
-        <Modal title={label} wide close={() => show(false)}>
+        <Modal title={label} actions={<CopyCode code={code} />} wide close={() => show(false)}>
           {preview && !raw ? (
             <div className="diagram zoomArt">{preview}</div>
           ) : (
-            <pre className="listing">
+            <pre className="listing" tabIndex={0}>
               <code>{highlight(code)}</code>
             </pre>
           )}

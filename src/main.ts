@@ -1,5 +1,6 @@
 import {
   app,
+  clipboard,
   net,
   BrowserWindow,
   Tray,
@@ -351,6 +352,14 @@ async function command(w: BrowserWindow, op: string, a: any) {
       })
     case "state":
       return snapshot()
+    case "copyText":
+      if (w !== chat || typeof a !== "string") throw Error("复制请求无效")
+      try {
+        await clipboard.writeText(a)
+      } catch {
+        throw Error("无法写入剪贴板，请稍后重试")
+      }
+      return
     case "start":
       return lifecycle(() => start())
     case "restart":

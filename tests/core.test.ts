@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 import { readFileSync, writeFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import { parseSources, searchKind } from "../src/search"
+import { forbidsSearch, parseSources, searchKind } from "../src/search"
 
 test("清理 · 单条和整段删除同步到相应快照，不碰留存聊天、存档、参考图、账单和角色", async (t) => {
   const { db, api, room, run } = await setup(t)
@@ -245,6 +245,57 @@ test("同一回合两人各自决定，来源只跟随发言，单人关闭和�
     assert.doesNotMatch(JSON.stringify(packets.at(-1)), /工具范围/)
     assert.equal(db.history(room.id).at(-1)?.search, undefined)
   }
+})
+test("明确要求本轮不搜索时不提供工具，忽略引号内的转述，下一轮恢复", async (t) => {
+  for (const yes of [
+    "本轮不准上网搜索，请根据题面作答。",
+    "别联网",
+    "这轮不要搜",
+    "不许偷偷百度",
+    "禁止联网",
+    "先关掉 web_search",
+  ])
+    assert.equal(forbidsSearch(yes), true, yes)
+  for (const no of [
+    "帮我上网搜一下",
+    "我刚才说「不准上网搜索」，现在可以查了",
+    "别客气，帮我查一下天气",
+  ])
+    assert.equal(forbidsSearch(no), false, no)
+  const { db, room, run } = await setup(t)
+  db.configure({ autoMemory: false, autoSearch: true })
+  db.put("providers", { ...db.get("providers", "p0")!, url: "https://api.openai.com/v1", protocol: "responses" })
+  const old = getGlobalDispatcher(),
+    agent = new MockAgent()
+  agent.disableNetConnect()
+  setGlobalDispatcher(agent)
+  t.after(async () => {
+    setGlobalDispatcher(old)
+    await agent.close()
+  })
+  const packets: any[] = []
+  const reply = () =>
+    agent
+      .get("https://api.openai.com")
+      .intercept({ path: "/v1/responses", method: "POST" })
+      .reply(200, (opts) => {
+        packets.push(JSON.parse(String(opts.body)))
+        return {
+          output: [{ type: "message", content: [{ type: "output_text", text: "收到" }] }],
+          usage: { input_tokens: 10, output_tokens: 2 },
+        }
+      })
+  reply()
+  const blocked = await run("本轮不准上网搜索，请根据题面作答。", ["c0"])
+  assert.equal(blocked.spoken.length, 1, JSON.stringify(blocked.errors))
+  assert.equal(packets.at(-1).tools, undefined)
+  assert.doesNotMatch(JSON.stringify(packets.at(-1)), /工具范围/)
+  assert.equal(db.history(room.id).at(-1)?.search, undefined)
+  reply()
+  const next = await run("现在请查一下公开资料。", ["c0"])
+  assert.equal(next.spoken.length, 1, JSON.stringify(next.errors))
+  assert.deepEqual(packets.at(-1).tools, [{ type: "web_search" }])
+  assert.match(JSON.stringify(packets.at(-1)), /工具范围/)
 })
 test("询问绑定型号保留实际发言型号", async (t) => {
   const { run, servers, db, room } = await setup(t)

@@ -24,6 +24,18 @@ export function searchKind(p?: Provider) {
 export function allowsSearch(s: Settings, actor: string, p?: Provider) {
   return s.autoSearch && !s.offlineActors.includes(actor) && !!searchKind(p)
 }
+export function forbidsSearch(text: string) {
+  const plain = (text || "").replace(/「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"/gu, "")
+  return (
+    /(?:不准|不要|别|禁止|不许|不能|不可以|请勿|勿|先别|先不要|暂停|关掉|关闭)\s*(?:去|用|使用|偷偷|私下|暗中)?\s*(?:上网|联网|连网|网络搜索|网页搜索|在线搜索|在线查|web_search)/iu.test(
+      plain,
+    ) ||
+    /(?:不准|不要|别|禁止|不许|不能|不可以|请勿|勿|先别|先不要)\s*(?:去|用|偷偷|私下|暗中)?\s*(?:上网搜|联网搜|搜索|搜网|搜一下|查网|百度|谷歌|google)/iu.test(
+      plain,
+    ) ||
+    /(?:不联网|不上网|别搜|不准搜|不要搜|禁止搜索|禁止联网|不要查网|不准查网)/u.test(plain)
+  )
+}
 export function searchURL(value: unknown) {
   if (typeof value !== "string" || value.length > 4096) return
   try {

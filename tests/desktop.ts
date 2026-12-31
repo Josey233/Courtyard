@@ -636,6 +636,59 @@ async function main() {
       await p.locator(".richBlock").filter({ has: img }).first().getByText("源码").click()
       await p.locator(".richBlock pre").filter({ hasText: "庭院图形" }).waitFor()
       await p.locator(".bar").getByText("停止", { exact: true }).waitFor({ state: "hidden" })
+      const code = Array.from({ length: 180 }, (_, i) => "  <p>示例行 " + i + "</p>").join("\n")
+      const full = ["长消息测试", "```html", code, "```", "消息正文。".repeat(320)].join("\n")
+      await input.fill(full)
+      await input.press("Enter")
+      const article = p.locator("article.mine").filter({ hasText: "示例行 179" }).last()
+      const block = article.locator("pre.listing")
+      await block.waitFor()
+      assert.equal(await article.locator(".folded").count(), 0)
+      await article.getByText("收起", { exact: true }).click()
+      await article.locator(".bubble.folded").waitFor()
+      await article.getByText("展开全文", { exact: true }).click()
+      await p.locator(".bar").getByText("停止", { exact: true }).waitFor({ state: "hidden" })
+      await block.evaluate((el) => el.scrollIntoView({ block: "center" }))
+      await block.hover()
+      await p.mouse.wheel(0, 400)
+      await pause(350)
+      const position = await block.evaluate((el) => el.scrollTop)
+      assert.ok(position > 0)
+      await input.fill("草稿")
+      await pause(300)
+      assert.equal(await block.evaluate((el) => el.scrollTop), position)
+      await input.fill("")
+      await block.evaluate((el) => { el.scrollTop = el.scrollHeight })
+      assert.ok(await block.evaluate((el) => {
+        const last = el.querySelector(".codeLine:last-child")!
+        return last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1
+      }))
+      // Capture the native call in this test process without touching the system clipboard.
+      await app.evaluate(({ clipboard }) => {
+        const writes: string[] = []
+        Object.assign(globalThis, { writes, originalWrite: clipboard.writeText })
+        clipboard.writeText = async (value) => { writes.push(value) }
+      })
+      try {
+        await article.getByTitle("复制代码").click()
+        await article.getByText("已复制", { exact: true }).waitFor()
+        await article.getByTitle("放大查看").click()
+        const zoom = article.locator("dialog[open]")
+        await zoom.getByTitle("复制代码").click()
+        await zoom.getByText("已复制", { exact: true }).waitFor()
+        await p.keyboard.press("Escape")
+        await article.getByTitle("复制", { exact: true }).click()
+        await p.locator(".msgActions").last().waitFor()
+        await pause(100)
+        assert.deepEqual(await app.evaluate(() => (globalThis as any).writes), [code, code, full])
+      } finally {
+        await app.evaluate(({ clipboard }) => {
+          clipboard.writeText = (globalThis as any).originalWrite
+          delete (globalThis as any).writes
+          delete (globalThis as any).originalWrite
+        })
+      }
+      console.log("Long message, code scroll, draft refresh and inline, zoom, message copy OK")
       privacyBackup = (await cmd("backup")).value
       await p.locator(".roomRow.selected").click({ button: "right" })
       await p.getByRole("menuitem", { name: "彻底删除" }).click()

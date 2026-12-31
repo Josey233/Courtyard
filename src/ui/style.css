@@ -665,6 +665,7 @@ article .bubble.folded:has(.richBlock) {
 }
 pre.listing {
   display: flex;
+  user-select: text;
   margin: 0;
   padding: 15px 18px;
   overflow: auto;
@@ -679,6 +680,12 @@ pre.listing {
     monospace;
   tab-size: 2;
   text-align: left;
+}
+.richBlock dialog.wide {
+  width: min(1080px, 92vw);
+}
+.richBlock dialog pre.listing {
+  max-height: 70vh;
 }
 .listing .codeLine {
   display: block;

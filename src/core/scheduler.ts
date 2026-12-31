@@ -9,6 +9,7 @@ import { isDynamic } from "../types"
 import { allowed, MemoryEngine } from "./memory"
 import { Gateway, type Context } from "./gateway"
 import { activeStart, context, lookBack } from "./context"
+import { forbidsSearch } from "../search"
 
 import {
   castFor,
@@ -362,6 +363,12 @@ export class Scheduler {
         }
       }
       if (!text && !attachments) text = last?.text || ""
+      const roundPrompt = trigger
+        ? trigger.text
+        : redo
+          ? this.db.history(key).findLast((x) => !x.author && x.round === redo.round)?.text || ""
+          : previous.findLast((x) => !x.author)?.text || ""
+      if (!room.story && forbidsSearch(roundPrompt)) ctx.noSearch = true
       const quoted = action.reply ? this.db.message(action.reply)?.author : ""
       room.updated = Date.now()
       this.db.put("rooms", room)

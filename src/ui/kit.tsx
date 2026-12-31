@@ -147,6 +147,7 @@ export function Frame({ launcher = false }: { launcher?: boolean }) {
 }
 export function Modal({
   title,
+  actions,
   close,
   children,
   save,
@@ -154,6 +155,7 @@ export function Modal({
   wide = false,
 }: {
   title: string
+  actions?: ReactNode
   close: () => void
   children: ReactNode
   save?: () => any
@@ -178,6 +180,7 @@ export function Modal({
       <header>
         <h2>{title}</h2>
         <i />
+        {actions}
         <button onClick={close} title="关闭">
           <X />
         </button>

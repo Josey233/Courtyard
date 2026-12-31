@@ -18,6 +18,7 @@ import { allowsSearch } from "../search"
 import { retryDelay } from "./limits"
 export type Context = {
   onSearch?: () => void
+  noSearch?: boolean
   modelInfo?: boolean
   search?: import("../types").SearchInfo
   version?: number
@@ -322,7 +323,7 @@ export class Gateway {
         const unmarked = this.unsupported.has(policyKey)
         let request = unmarked ? { ...t, stable: undefined } : t
         if (actor) {
-          const web = !c.room?.story && allowsSearch(this.db.settings, actor.id, p)
+          const web = !c.room?.story && !c.noSearch && allowsSearch(this.db.settings, actor.id, p)
           request = { ...request, web }
           c.search = undefined
         }

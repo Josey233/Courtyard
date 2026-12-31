@@ -571,6 +571,26 @@ export function Chat({ ui }: { ui: UI }) {
     </div>
   )
 }
+const MessageReady = React.createContext(false)
+// Keep the same element type across draft edits, incoming tokens and completion.
+function MessageCode({ children }: React.ComponentProps<"pre">) {
+  return <RichBlock ready={React.useContext(MessageReady)}>{children}</RichBlock>
+}
+const MessageBody = React.memo(function MessageBody({
+  id, text, state, search,
+}: Pick<Message, "id" | "text" | "state" | "search">) {
+  return (
+    <MessageReady.Provider value={state === "done"}>
+      <Markdown
+        remarkPlugins={[gfm]}
+        skipHtml
+        components={{ img: () => null, a: sourceLink(id, search), pre: MessageCode }}
+      >
+        {text}
+      </Markdown>
+    </MessageReady.Provider>
+  )
+})
 function MessageItem({
   m,
   present,
@@ -592,10 +612,10 @@ function MessageItem({
   jump: (m: string) => void
   action: (op: string, m: Message) => void
 }) {
-  const [expanded, set] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
   const own = !m.author,
-    long = m.text.length > 1500 && m.text.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, "").length > 1500,
-    fold = long && !expanded
+    long = m.text.length > 1500,
+    fold = long && collapsed
   return (
     <article id={"msg" + m.id} className={own ? "mine" : ""}>
       {m.ruling ? (
@@ -651,24 +671,14 @@ function MessageItem({
             {quoted ? quoted.name + " · " + quoted.text.slice(0, 75).replace(/[*_~]/g, "") : "定位引用消息"}
           </button>
         )}
-        <div className={"bubble " + (fold ? "folded" : "")}>
-          <Markdown
-            remarkPlugins={[gfm]}
-            skipHtml
-            components={{
-              img: () => null,
-              a: sourceLink(m.id, m.search),
-              pre: ({ children }) => <RichBlock ready={m.state === "done"}>{children}</RichBlock>,
-            }}
-          >
-            {m.text}
-          </Markdown>
+        <div className={"bubble " + (fold ? "folded" : "")} inert={fold}>
+          <MessageBody id={m.id} text={m.text} state={m.state} search={m.search} />
         </div>
         {m.search && <Evidence id={m.id} info={m.search} />}
         {long && (
-          <button className="text" onClick={() => set(!expanded)}>
-            {expanded ? "收起" : "展开全文"}
-            <ChevronDown />
+          <button className="text" aria-expanded={!fold} onClick={() => setCollapsed(!fold)}>
+            {fold ? "展开全文" : "收起"}
+            <ChevronDown style={{ transform: fold ? undefined : "rotate(180deg)" }} />
           </button>
         )}
         {m.attachments
@@ -1087,7 +1097,7 @@ function Conversation({ ui, r }: { ui: UI; r: Room }) {
       editing(undefined)
       area.current?.focus()
     }
-    if (op === "复制") navigator.clipboard.writeText(m.text).then(() => toast("已复制"))
+    if (op === "复制") call("copyText", m.text).then(() => toast("已复制"), () => {})
     if (op === "编辑") {
       editing(m)
       type(m.text)

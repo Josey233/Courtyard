@@ -164,7 +164,7 @@ export async function context(
     (r.story ? scenePrompt(db, r) : "")
   let turnInfo = [
     r.story ? "" : localClock(now),
-    !r.story && allowsSearch(s, c.id, db.get("providers", m.provider))
+    !r.story && !ctx.noSearch && allowsSearch(s, c.id, db.get("providers", m.provider))
       ? "工具范围：默认直接聊天。只有这次问题需要核实外部公开事实时才用 web_search；庭院私事、人设和玩笑留在聊天里。"
       : "",
     !ctx.addressed && c.silent && r.kind === "group" ? "想旁听可单独发 [[SILENT]]。" : "",
